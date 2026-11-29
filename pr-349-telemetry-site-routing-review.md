@@ -23,10 +23,10 @@
 
 审查方法：
 
-- 克隆 第三方仓库，`git fetch origin pull/349/head`，阅读全部 16 个文件的改动，并对照 `runtime/src/middleware.ts` 的 `authStage`、`core/src/client/client.ts`（`url()`、`uploadFile`）、vendored `lib/remote-telemetry/tracker.cjs` 核对。
+- 克隆第三方仓库，`git fetch origin pull/349/head`，阅读全部 16 个文件的改动，并对照 `runtime/src/middleware.ts` 的 `authStage`、`core/src/client/client.ts`（`url()`、`uploadFile`）、vendored `lib/remote-telemetry/tracker.cjs` 核对。
 - 在本地临时目录用 `git merge-tree --write-tree origin/main pr349` 和 `git merge --no-commit` 试合，确认冲突文件和每一处冲突块（试合后已 `merge --abort`，没有推送）。
 - **没有运行测试**：安装依赖的那一步被本次会话的权限策略拦下了。以上结论都来自读代码。
-- 没有在 PR 上发评论，也没有修改 第三方仓库 仓库。
+- 没有在 PR 上发评论，也没有修改第三方仓库。
 
 ## PR 改了什么
 

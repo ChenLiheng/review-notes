@@ -602,7 +602,7 @@ H1 help 统一文案（替换 Step 8.2 列出的各命令 notes）：
 代码合入前必须同步的非代码资产如下；提交与发版均由负责人确认后再进行。
 
 - [ ] `pnpm run sync:skill-assets`：重新生成各 `skills/<skill>/reference/`（新 flag 与 help 文案会自动进入）。
-- [ ] 手改 skill 正文中的 dashscope 示例（`grep -rln "dashscope.aliyuncs" skills`），特别是 `bailian-protocol` 与 第三方仓库 hub 的登录步骤。
+- [ ] 手改 skill 正文中的 dashscope 示例（`grep -rln "dashscope.aliyuncs" skills`），特别是 `bailian-protocol` 与 hub skill 的登录步骤。
 - [ ] README.md / README.zh.md / INSTALL.md：登录与验证流程改为 `auth login --api-key <key> --workspace-id <id>`；按 `docs/agents/install-doc-change.md` 同步线上 install 页。
 - [ ] `docs/agents/*`：更新 `config-add.md`、`url-change.md`、`auth-change.md` 中关于 base_url 与 REGIONS 的描述；在 AGENTS.md「关键文件」中加入 `core/src/config/model-endpoint.ts` 与 `core/src/client/public-endpoints.ts`。
 - [ ] 新增场景文档（可选）：`docs/agents/model-endpoint-change.md`，记录「新增 workspace 服务 / 新地域 / 公网例外下线」的清单，并登记到 AGENTS.md 场景索引。

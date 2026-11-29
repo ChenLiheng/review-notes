@@ -20,7 +20,7 @@
 
 ## Issue 内容
 
-- 环境：Windows 10.0.26300 x64，Node v24.10.0，npm 全局安装的 bl 2.14.0。
+- 环境：Windows 10.0.26300 x64，Node v24.10.0，npm 全局安装的 CLI 2.14.0。
 - 调用方式：`execFile(node.exe, [bailian.mjs, ...])`，`cwd: os.tmpdir()`，`windowsHide: true`，环境变量 `DO_NOT_TRACK=1`。
 - 结果：
 
@@ -170,7 +170,7 @@ export async function runToExit(cli: Cli, argv?: string[]): Promise<void> {
 
 ## 审查方法与局限
 
-- 用 blobless 克隆（`--filter=blob:none`）拉取 第三方仓库 完整历史到本地临时目录，只读，不推送。
+- 用 blobless 克隆（`--filter=blob:none`）拉取第三方仓库完整历史到本地临时目录，只读，不推送。
 - 读了 `create-cli.ts`、`output/flush.ts`、`telemetry/sink.ts`、`telemetry/tracker.ts`、`middleware.ts`，并对比了 `v2.13.0..v2.14.0` 的全部非测试改动。
 - 用 `git tag --contains`、`git log -S runToExit`、`git log -L` 确认引入版本和作者。
 - 通过网页读取 Issue 内容（未登录状态）。
@@ -179,7 +179,7 @@ export async function runToExit(cli: Cli, argv?: string[]): Promise<void> {
   - 没有在 2.13.0 上复测；
   - 没有确认 Node 24 在 Windows 上的具体句柄来源（DNS、fs、undici 连接还是定时器）；
   - 没有验证上面几个方案在 Windows 上的效果。
-- 按 [AGENT.md](AGENT.md) 的约束，没有修改 第三方仓库，没有在 Issue 或 PR 上评论。
+- 按 [AGENT.md](AGENT.md) 的约束，没有修改第三方仓库，没有在 Issue 或 PR 上评论。
 
 ## 建议的后续步骤
 

@@ -31,7 +31,7 @@ PR 改动概览（11 个文件，+465 / −50）：
 - 只做了静态审查：完整阅读 diff 及 `error-handler.ts`、`middleware.ts`、`create-cli.ts`、`config/loader.ts`、`usage/freetier.ts`、`errors/api.ts` 等上下游代码，并用 `git blame` / `git show` 追溯 P3 的历史。
 - **没有运行测试**：审查环境中安装依赖被权限策略拒绝。
 - 没有读到 PR 描述、已有评论和 CI 状态（仓库未挂到审查会话）。
-- 没有修改 第三方仓库 的任何内容；下文代码片段是建议写法，未经编译验证。
+- 没有修改第三方仓库的任何内容；下文代码片段是建议写法，未经编译验证。
 
 ## 需要处理
 

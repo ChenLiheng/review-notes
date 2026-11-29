@@ -348,7 +348,7 @@ JSON 输出：
 | `packages/commands/src/index.ts` | 导出 `embeddingText`、`embeddingMultimodal`、`rerank`。 |
 | `packages/cli/src/commands.ts` | import 并注册 `"embedding text"`、`"embedding multimodal"`、`rerank`。 |
 | `packages/core/src/telemetry/tracker.ts:36` | `PARAM_ALLOWLIST` 加入 `dimension`、`textType`、`outputType`、`topN`、`fusion`。**绝对不要加 `text`、`query`、`document`、`instruct`**：这些是用户原文（P-C6）。 |
-| `tools/generate-reference.ts:46` | `GROUP_OWNER_SKILL` 决定 `embedding`、`rerank` 归哪个 skill（§10 Q3）；不加就默认归 第三方仓库。 |
+| `tools/generate-reference.ts:46` | `GROUP_OWNER_SKILL` 决定 `embedding`、`rerank` 归哪个 skill（§10 Q3）；不加就默认归 hub skill。 |
 | `skills/*/SKILL.md` | 加一条路由说明："向量化或重排序用 `bl embedding` / `bl rerank`；大批量离线任务用 `bl batch`"。 |
 | `skills/*/reference/*.md` | **不要手改**，运行 `pnpm sync:skill-assets` 生成。 |
 | `CHANGELOG.md`、`CHANGELOG.zh.md` | 在"新增"下写 3 条命令。 |
@@ -627,7 +627,7 @@ curl -sS https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-
   - `bl text embed` + `bl vision embed` + `bl text rerank`：挂在已有的命令组下，但多模态重排序放不进去；
   - `bl embed` 一个命令按输入自动判断：更省事，但参数校验会很乱。
 - **Q2 默认模型**：多模态向量默认用 `tongyi-embedding-vision-plus`（两个地域都可用）还是 `qwen3-vl-embedding`（效果更新，但只在北京可用）？文本向量默认用 `qwen3.7-text-embedding` 还是和 `bl batch` 示例保持一致，用 `text-embedding-v4`？
-- **Q3 skill 归属**：`embedding` 和 `rerank` 归 第三方仓库（不改 `GROUP_OWNER_SKILL` 时的默认值），还是归 `bailian-knowledge`（场景上和 RAG 最贴近）？
+- **Q3 skill 归属**：`embedding` 和 `rerank` 归 hub skill（不改 `GROUP_OWNER_SKILL` 时的默认值），还是归 `bailian-knowledge`（场景上和 RAG 最贴近）？
 - **Q4 `--save` 的格式**：只支持 JSONL，还是同时支持 `.npy` 或 CSV？建议 v1 只做 JSONL。
 - **Q5 429 自动重试**：要不要做？CLI 里其他命令目前没有统一的重试机制，单独为这几个命令加可能不一致。
 

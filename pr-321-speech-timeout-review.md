@@ -25,7 +25,7 @@
 
 审查方法：
 
-- 克隆 第三方仓库，`git fetch origin pull/321/head`，阅读全部源码与测试改动，以及相关的 core 代码（`client/http.ts`、`client/transport.ts`、`config/validation.ts`）和 runtime 代码（`utils/concurrent.ts`、`proxy.ts`）。
+- 克隆第三方仓库，`git fetch origin pull/321/head`，阅读全部源码与测试改动，以及相关的 core 代码（`client/http.ts`、`client/transport.ts`、`config/validation.ts`）和 runtime 代码（`utils/concurrent.ts`、`proxy.ts`）。
 - 在 PR head 上运行 `packages/commands/tests/output/speech-synthesize-output.test.ts`，53 个用例全部通过（Node，Linux）。
 - 写了一个临时测试，直接调用带 `signal` 的 `downloadFile`，复现了 P4、P5、B1。测试跑完就删了，没有提交。B3 因为容器以 root 运行，权限检查不生效，没能复现。
 - 没有对真实 DashScope、分发的 `bl` 二进制（Bun）验证，也没有验证服务端取消。

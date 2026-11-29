@@ -1,6 +1,6 @@
 # `feat/freetier-autostop-guard` 分支审查：问题与解决方案
 
-> 日期：2026-11-10 · 审查对象：第三方仓库 分支 `feat/freetier-autostop-guard`（`30f32bbe`，基于 main `fa8330c2`）· 状态：讨论稿
+> 日期：2026-11-10 · 审查对象：第三方仓库分支 `feat/freetier-autostop-guard`（`30f32bbe`，基于 main `fa8330c2`）· 状态：讨论稿
 
 ## 结论与范围
 
@@ -26,7 +26,7 @@
 
 - 只做了静态审查：完整阅读 diff，以及 `error-handler.ts`、`middleware.ts`（`confirmationStage`）、`preparation.ts`、`mapApiError`、`tools/generate-reference.ts`、e2e 隔离环境等上下游代码。
 - **没有运行测试**：审查环境中安装依赖被权限策略拒绝，下文所有结论均来自读代码。
-- 没有修改 第三方仓库 的代码；下文的代码片段是建议写法，未经编译验证。
+- 没有修改第三方仓库的代码；下文的代码片段是建议写法，未经编译验证。
 
 ## 需要处理
 

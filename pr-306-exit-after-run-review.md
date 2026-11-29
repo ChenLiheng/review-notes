@@ -23,7 +23,7 @@
 - 读了 Issue、PR 描述和 diff，并阅读了上下游代码：`create-cli.ts`、`middleware.ts`、`error-handler.ts`、`output/reporter.ts`、`utils/update-checker.ts`、`core/client/transport.ts`，以及所有长时间运行的命令（`config ui`、`auth login --console`、managed-agent workbench）。
 - 在 Linux 容器中用 **Node 22.23**、**Bun 1.3.14**（与 CI 和 publish 工作流固定的版本一致）和 Bun 1.4.4 写了最小脚本做实测。P1 的截断现象、P1 的修复原型和 S5 都已实测。
 - **没有在 Windows 上测试**。在 Linux 上（本地 HTTP keep-alive 和经代理的 HTTPS 都试过），Bun 和 Node 都没有复现 50 秒滞留，所以 PR 对 Windows 滞留的实际效果没有亲眼确认。
-- 没有安装依赖，也没有跑仓库自带的测试。没有修改 第三方仓库 的任何内容，也没有发表评论。下文代码是建议写法，其中 P1 原型已用独立脚本验证，并入仓库后需要编译和测试确认。
+- 没有安装依赖，也没有跑仓库自带的测试。没有修改第三方仓库的任何内容，也没有发表评论。下文代码是建议写法，其中 P1 原型已用独立脚本验证，并入仓库后需要编译和测试确认。
 
 ## 背景
 

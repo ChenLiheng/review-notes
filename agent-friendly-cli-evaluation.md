@@ -214,13 +214,13 @@ L3 建议的核心指标：
 | F8 | 模型地址解析不一致 | `base_url` 与 `workspace_id` 两套机制，不同命令取舍不同（详见同仓库的 `model-endpoint-proposal.md`） | 同一份配置下，chat 和知识库可能打到不同的空间，Agent 很难排查 |
 | F9 | `--dry-run` 不显示目标地址 | `bl text chat --message hi --dry-run --output json` 只输出 `request` 请求体，没有方法和 URL | Agent 无法在执行前确认请求会发往哪个地址、哪个空间 |
 | F10 | 部分清除类操作没有门禁 | `bl auth logout` 不带 `--yes` 就直接执行，且默认作用域是 `all` | 本地凭证会被误清。影响较小，但与高风险门禁的设计不一致 |
-| F11 | Skill 总量偏大 | 9 个 SKILL.md 共 127,803 字节，reference 目录约 1.3 MB | 按需加载时问题不大；但 hub skill 第三方仓库 本身有 22 KB，加载一次的成本偏高 |
+| F11 | Skill 总量偏大 | 9 个 SKILL.md 共 127,803 字节，reference 目录约 1.3 MB | 按需加载时问题不大；但 hub skill 本身有 22 KB，加载一次的成本偏高 |
 
 未实测的部分：真实 API 调用（没有凭证）、构建产物的启动耗时（这次是用 tsx 源码运行的，不具代表性），以及 L3 Agent 任务评测。D5、D6 的得分是根据 Schema 和代码给出的，没有端到端验证。
 
 ## 五、优化方案
 
-本节针对 4.3 的 F1–F11，以及代码审查中影响 Agent 使用的 B4、B5、D3，逐项给出实现方案。代码位置以 第三方仓库 main `cadc301d` 为准。
+本节针对 4.3 的 F1–F11，以及代码审查中影响 Agent 使用的 B4、B5、D3，逐项给出实现方案。代码位置以第三方仓库 main `cadc301d` 为准。
 
 ### 5.1 总览
 
