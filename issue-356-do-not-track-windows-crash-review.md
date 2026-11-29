@@ -1,0 +1,188 @@
+# Issue #356 审查：Windows 上设置 `DO_NOT_TRACK=1` 后 CLI 崩溃
+
+> 日期：2026-11-29 · 审查对象：第三方仓库 Issue #356（作者 `mamaruo`，2026-11-28 提交）· 代码基线：main `5ef7a89a`（v2.14.0），对比 v2.13.0（`a62ebcc5`）、v2.12.0 · 关联：PR #348（`2db845f7`、`e0cbe4d5`，见 [pr-348-flush-before-exit-review.md](pr-348-flush-before-exit-review.md)）· 状态：讨论稿（只读代码分析，**未在 Windows 上复现**）
+
+## 结论
+
+最可能的原因是 PR #348 引入的 `runToExit`：命令跑完、stdout/stderr 写完后**立即调用 `process.exit()`**。
+
+- 开启遥测时，`flushTelemetry(1000)` 要等本地 JSONL 写入和远程上报完成，这段时间让后台的异步句柄有机会关闭。
+- 设置 `DO_NOT_TRACK=1` 后，`flushTelemetry` 没有东西可等，直接返回，`process.exit()` 马上执行，可能正好赶上某个 libuv 句柄还在关闭中。Windows 上的 Node 这时会触发 `src\win\async.c:76` 的断言，进程以 `0xC0000409` 中止。
+
+**受影响版本：从代码看是 2.13.0 和 2.14.0**，不是报告者说的"从 2.14.0 开始"。2.12.x 及更早版本没有 `runToExit`，不受影响。
+
+| # | 级别 | 问题 | 位置 | 建议 |
+| --- | --- | --- | --- | --- |
+| R1 | 高 | 成功路径强制 `process.exit()`，没有给事件循环收尾的机会；关闭遥测后退出得更快，在 Windows + Node 上触发 libuv 断言 | `packages/runtime/src/create-cli.ts:475-481` | 退出前让出事件循环；或者 Node 下不强制退出（见"修复建议"） |
+| R2 | 中 | 遥测开关改变了退出时序：`flushTelemetry` 在没有在途任务时立即返回，相当于"遥测在不在"决定了进程能不能稳定退出 | `packages/core/src/telemetry/sink.ts:128`、`packages/runtime/src/create-cli.ts:380` | 退出时序不要依赖遥测；修复 R1 后这条自然消失 |
+| R3 | 中 | 测试缺口：`run-to-exit.e2e.test.ts` 没有覆盖 Windows，也没有覆盖 `DO_NOT_TRACK=1` + 命令内发过网络请求的组合 | `packages/runtime/tests/run-to-exit.e2e.test.ts` | 在 Windows CI 上补 e2e 用例 |
+| R4 | 待确认 | 报告者说 2.13.0 正常，与代码不符 | — | 请报告者用 2.13.0 + `DO_NOT_TRACK=1` 复测 |
+
+## Issue 内容
+
+- 环境：Windows 10.0.26300 x64，Node v24.10.0，npm 全局安装的 bl 2.14.0。
+- 调用方式：`execFile(node.exe, [bailian.mjs, ...])`，`cwd: os.tmpdir()`，`windowsHide: true`，环境变量 `DO_NOT_TRACK=1`。
+- 结果：
+
+| 命令 | 设置 `DO_NOT_TRACK=1` | 不设置 |
+| --- | --- | --- |
+| `--version` | 正常 | 正常 |
+| `usage token-plan` | 崩溃 | 正常 |
+| `console call --api zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage ...` | 6 次全部崩溃 | 6 次全部正常 |
+
+- 报错：`Assertion failed: !(handle->flags & UV_HANDLE_CLOSING), file src\win\async.c, line 76`，退出码 3221226505（`0xC0000409`）。
+- 报告者的判断：遥测提交路径里存在"关闭"和 `uv_async_send` 的竞争，不是网络失败；2.13.0 没有这个问题。
+- 正文最后一行写着"本issue由Agent工具总结提交"。
+- 截至审查时没有评论，没有关联的分支或 PR。页面是未登录状态读取的，可能有看不到的评论。
+
+## 原因分析
+
+### 退出流程
+
+`packages/cli/src/main.ts` 从 PR #348 起改为通过 `runToExit` 启动：
+
+```ts
+// packages/runtime/src/create-cli.ts:475
+export async function runToExit(cli: Cli, argv?: string[]): Promise<void> {
+  trackStreamWrites(process.stdout);
+  trackStreamWrites(process.stderr);
+  await cli.run(argv);
+  await flushOutput(null);
+  process.exit(process.exitCode ?? 0);
+}
+```
+
+在 `cli.run()` 里，命令执行完之后会调用：
+
+```ts
+// packages/runtime/src/create-cli.ts:379-380
+await runMiddleware(ctx);
+await flushTelemetry(1000);
+```
+
+`flushTelemetry` 没有在途任务时直接返回：
+
+```ts
+// packages/core/src/telemetry/sink.ts:128
+if (localWrites.length === 0 && remotePromises.length === 0) return;
+```
+
+### 遥测开和关的区别
+
+| 阶段 | 开启遥测 | `DO_NOT_TRACK=1` |
+| --- | --- | --- |
+| `telemetryStage` 记录命令执行 | 写本地 JSONL，发远程上报 | 跳过 |
+| `flushTelemetry(1000)` | 等本地写入和远程请求结束，最多 1 秒 | 立即返回 |
+| `flushOutput(null)` | 等 stdout/stderr 写完 | 等 stdout/stderr 写完（输出少时几乎不等） |
+| `process.exit()` | 此时命令自己的网络请求、DNS、连接关闭等后台工作基本已经收尾 | 命令的网络请求刚结束，连接、定时器等句柄可能还在关闭中 |
+
+`UV_HANDLE_CLOSING` 的意思是"这个句柄已经调用过 `uv_close`，正在关闭"。断言发生在对这样的句柄调用 `uv_async_send` 时。`process.exit()` 会在进程退出过程中关闭和清理句柄。如果此时 Node 的其他线程（例如线程池里做 DNS 或文件操作的工作线程）还在向主循环发 async 通知，就可能撞上这条断言。这类问题在 Windows 上更常见，因为 Windows 版 libuv 对这种情况直接断言中止。
+
+`--version` 不进入命令执行和遥测流程，没有网络请求，也就没有正在关闭的句柄，所以不受影响。这与 Issue 中的表格一致。
+
+### 为什么怀疑报告者的"2.13.0 正常"
+
+- `git tag --contains 2db845f7` 和 `git tag --contains e0cbe4d5` 最早的正式版本都是 **v2.13.0**。
+- v2.13.0 的 `packages/cli/src/main.ts` 已经是 `void runToExit(createCli(...))`。v2.12.0 的代码里没有 `runToExit`。
+- v2.13.0 到 v2.14.0 之间，遥测（`packages/core/src/telemetry/`）、`create-cli.ts`、`output/flush.ts` 都**没有改动**。这两个版本之间的运行时改动只有：
+  - `runtime/src/preparation.ts`：`prepareCommand` 重构为 `runPreparedCommand`，增加了 `dispose`；
+  - `runtime/src/middleware.ts`：`requiresApiKey`、`defaultApiBaseUrl`；
+  - `runtime/src/registry.ts`：帮助文本里的鉴权标签；
+  - `runtime/src/utils/update-checker.ts`：`bl skill update` 改为 `bl skill update --all`；
+  - `core/src/client/http.ts`、`client.ts`：错误字段解析、`withDefaultBaseUrl`、MCP 连接。
+
+  这些改动都不涉及退出时序。
+- 2.13.0 和 2.14.0 是同一天（2026-11-27）发布的，Issue 是 Agent 总结提交的。报告者很可能是从 2.12.x 直接升到 2.14.0，并没有实际跑过 2.13.0。
+
+如果复测证明 2.13.0 确实正常，就说明 2.14.0 里有别的改动让某个句柄在退出时开着的时间更长，需要在 Windows 上逐个版本二分排查。
+
+## 改动来源
+
+| 提交 | 作者 | 日期 | 内容 |
+| --- | --- | --- | --- |
+| `2db845f7` | `clh02467605` | 2026-11-25 | `fix(runtime): flush tracked stdout/stderr before exit after run`：新增 `runToExit`，成功路径强制 `process.exit()`；`main.ts` 改为通过 `runToExit` 启动 |
+| `e0cbe4d5` | `clh02467605` | 2026-11-26 | `fix(runtime): wait for flush without truncating slow pipe readers`：flush 改为不设超时，保留强制退出 |
+| `756b0eca` | `clh02467605` | 2026-11-26 | `fix(telemetry): await in-flight local JSONL writes in flushTelemetry` |
+
+三个提交都通过 PR #348（分支 `fix/exit-after-run`，合并提交 `463c7561`）合入。
+
+这次改动的目的是合理的：防止 Bun/Node 直接退出时截断管道输出，防止 keep-alive 连接让 Windows 二进制挂住大约 50 秒（Issue #294、PR #306）。问题在于强制退出时没有考虑 Windows 上的 Node，也没有考虑关闭遥测后退出时序会变化。我们之前对 PR #348 的审查（[pr-348-flush-before-exit-review.md](pr-348-flush-before-exit-review.md)）同样只在 Linux 上测过，没有覆盖这个场景。
+
+## 修复建议
+
+### 方案 A（推荐）：退出前让出事件循环
+
+改动最小，只要几行，Node 和 Bun 都适用：
+
+```ts
+export async function runToExit(cli: Cli, argv?: string[]): Promise<void> {
+  trackStreamWrites(process.stdout);
+  trackStreamWrites(process.stderr);
+  await cli.run(argv);
+  await flushOutput(null);
+  // 让 libuv 先处理完正在关闭的句柄和线程池回调，再退出。
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  process.exit(process.exitCode ?? 0);
+}
+```
+
+只让出一轮不一定够。如果在 Windows 上仍能复现，可以改为等一个很短的定时器（例如 50ms），代价是每条命令多 50ms。
+
+### 方案 B：Node 下自然退出，只在 Bun 下强制退出
+
+keep-alive 让进程滞留的问题出在 Bun 编译的二进制上。Node 下可以只设置退出码，让进程自然退出，再加一个 `unref` 的定时器兜底：
+
+```ts
+export async function runToExit(cli: Cli, argv?: string[]): Promise<void> {
+  trackStreamWrites(process.stdout);
+  trackStreamWrites(process.stderr);
+  await cli.run(argv);
+  await flushOutput(null);
+  process.exitCode ??= 0;
+  if (typeof Bun !== "undefined") {
+    process.exit(process.exitCode);
+    return;
+  }
+  // Node：没有残留句柄时自然退出；有残留时最多再等 2 秒。
+  setTimeout(() => process.exit(process.exitCode), 2000).unref();
+}
+```
+
+需要注意：`unref` 的定时器不会让进程保持运行，所以有 keep-alive 连接残留时，进程会挂到连接关闭为止，而不是 2 秒后强制退出。如果要保证 Node 下也有上限，就不要 `unref`，代价是没有残留句柄时也要等满 2 秒。要么接受这一点，要么改用方案 A。
+
+### 方案 C：命令结束时主动关闭 HTTP 连接池
+
+根本原因是退出时还有网络相关的句柄在活动。在 `cli.run()` 的结尾显式关闭 fetch 使用的连接池（例如 undici 的 `getGlobalDispatcher().close()`，或者 CLI 自己的 HTTP agent），再 `process.exit()`。改动面较大，要确认 Node 和 Bun 都支持，也要确认不影响遥测上报。
+
+### 测试补充（无论选哪个方案都需要）
+
+1. Windows CI（Node 24）上的 e2e 用例：设置 `DO_NOT_TRACK=1`，跑一个会发网络请求的命令（可以用本地 mock 服务），连续跑 20 次以上，断言退出码都是 0、stderr 没有 `Assertion failed`。
+2. 同一用例在遥测开启时也跑一遍，作为对照。
+3. 按 Issue 的方式调用：`execFile(node, [bailian.mjs, ...])`，`windowsHide: true`，`cwd` 设为临时目录。
+
+### 临时规避（给受影响的用户）
+
+修复发布之前，受影响的用户可以：
+
+- 不设置 `DO_NOT_TRACK=1`，改用配置文件 `telemetry: false` 关闭遥测。这个开关和 `DO_NOT_TRACK` 走同一条判断（`config/loader.ts:340`），**很可能同样会崩**，需要验证后才能推荐；
+- 回退到 2.12.x，代价是会重新遇到 Issue #294 的约 50 秒滞留和管道输出截断；
+- 用 Bun 编译的发布二进制代替 npm 版 + Node 运行。理论上不走 Node 的 libuv，但也未验证。
+
+## 审查方法与局限
+
+- 用 blobless 克隆（`--filter=blob:none`）拉取 第三方仓库 完整历史到本地临时目录，只读，不推送。
+- 读了 `create-cli.ts`、`output/flush.ts`、`telemetry/sink.ts`、`telemetry/tracker.ts`、`middleware.ts`，并对比了 `v2.13.0..v2.14.0` 的全部非测试改动。
+- 用 `git tag --contains`、`git log -S runToExit`、`git log -L` 确认引入版本和作者。
+- 通过网页读取 Issue 内容（未登录状态）。
+- **没有做的**：
+  - 本环境是 Linux 容器，没有 Windows 机器，**没有复现崩溃**；结论是代码分析推断出来的；
+  - 没有在 2.13.0 上复测；
+  - 没有确认 Node 24 在 Windows 上的具体句柄来源（DNS、fs、undici 连接还是定时器）；
+  - 没有验证上面几个方案在 Windows 上的效果。
+- 按 [AGENT.md](AGENT.md) 的约束，没有修改 第三方仓库，没有在 Issue 或 PR 上评论。
+
+## 建议的后续步骤
+
+1. 请报告者用 2.13.0 + `DO_NOT_TRACK=1` 复测，确认受影响版本范围（R4）。
+2. 在 Windows + Node 24 上按 Issue 的方式复现，再分别试方案 A 和方案 B。
+3. 选定方案后补 Windows CI 用例（R3），然后发补丁版本，并在 changelog 中说明修复了 `DO_NOT_TRACK=1` 下 Windows 崩溃的问题。

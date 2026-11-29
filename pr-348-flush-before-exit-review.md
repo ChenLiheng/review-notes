@@ -184,3 +184,7 @@ try {
 1. 修复 N1（推荐"只要还在推进就继续等"），并补一个"读取方慢于 5 秒"的 e2e 用例。
 2. 处理 P2：changelog 标注 breaking，或保留同步 API。
 3. M1–M4 和 P1 的防御性改动可以在本 PR 中顺手修，也可以另开 issue 跟进。
+
+## 后续：Issue #356（2026-11-29）
+
+合并后发现：Windows + Node 24 上设置 `DO_NOT_TRACK=1` 时，`runToExit` 的强制 `process.exit()` 会触发 libuv 断言（`src\win\async.c:76`），进程以 `0xC0000409` 崩溃。本审查只在 Linux 上测过，没有覆盖这个场景。原因分析与修复方案见 [issue-356-do-not-track-windows-crash-review.md](issue-356-do-not-track-windows-crash-review.md)。
