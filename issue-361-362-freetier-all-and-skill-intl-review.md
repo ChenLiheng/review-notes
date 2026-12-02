@@ -14,12 +14,12 @@
 
 | # | 级别 | 问题 | 位置 | 建议 |
 | --- | --- | --- | --- | --- |
-| A1 | 高 | `freetier --all` 目标列表是全部模型目录，包含没有免费额度的模型 | `packages/commands/src/commands/usage/freetier.ts:137-139` | 与 `usage free` 一致：先查额度，只取 `quotaStatus === "VALID" && quotaInitTotal > 0` 的模型 |
-| A2 | 高 | 遇到第一个失败就 `break`，`--all` 下一个不支持的模型就能挡住后面所有模型 | `freetier.ts:236`、`:249`、`:261` | `--all` 下改为逐个执行、汇总失败；`--model` 显式列表可保留 fail-fast |
-| A3 | 中（疑似） | `--off --all` 用全部模型目录查自动停止状态，可能超过状态接口的批量上限 | `freetier.ts:149-155` | 同 A1，只查有额度的模型；或分批查询 |
+| A1 | 高 | `freetier --all` 目标列表是全部模型目录，包含没有免费额度的模型 | `packages/commands/src/commands/usage/freetier.ts:132-134` | 与 `usage free` 一致：先查额度，只取 `quotaStatus === "VALID" && quotaInitTotal > 0` 的模型 |
+| A2 | 高 | 遇到第一个失败就 `break`，`--all` 下一个不支持的模型就能挡住后面所有模型 | `freetier.ts:229`、`:248`、`:261` | `--all` 下改为逐个执行、汇总失败；`--model` 显式列表可保留 fail-fast |
+| A3 | 中（疑似） | `--off --all` 用全部模型目录查自动停止状态，可能超过状态接口的批量上限 | `freetier.ts:143-148` | 同 A1，只查有额度的模型；或分批查询 |
 | B1 | 中 | `skill list` 默认云端目录，国际站 404 时只报 `HTTP 404`，不提示改用 `--source oss` | `packages/commands/src/commands/skill/catalog.ts:29-37`、`targets.ts:74-78` | 404 时给出明确提示；国际站默认 OSS，或云端 404 时自动回退 |
 | B2 | 中 | `skill update` 默认只处理云端安装，有 OSS 安装时空跑、退出码 0、不提示 | `skill/update.ts`、`targets.ts:167-177` | 空结果且存在其他来源的安装时，输出 warning 和正确的命令 |
-| B3 | 高 | `skill update --all` 不处理未登记（`untracked`）的 Skill，空跑、退出码 0 | `skill/registry-lifecycle.ts:94-101` | 至少把同名 `untracked` Skill 列为 `skipped` 并提示接管方法；或在确认后接管更新 |
+| B3 | 高 | `skill update --all` 不处理未登记（`untracked`）的 Skill，空跑、退出码 0 | `skill/registry-lifecycle.ts:101-107` | 至少把同名 `untracked` Skill 列为 `skipped` 并提示接管方法；或在确认后接管更新 |
 | B4 | 中 | `bl update` 只看子进程退出码，子命令什么都没更新也打印“✓ Agent skill updated” | `packages/commands/src/commands/update.ts:104-109` | 解析子命令结果，按 `summary` 输出“已更新 N 个 / 没有可更新的 Skill / 发现 N 个未登记的 Skill” |
 | B5 | 待确认 | `bl update` 期间 Windows 输出“El sistema no puede encontrar la ruta especificada.” | `update.ts:30`（`spawnSync(..., { shell: true })`） | 需要 Windows 复现；见下文 |
 
@@ -55,14 +55,14 @@ bl skill update --verbose --output json   # 退出码 0，results 为空，没�
 `usage free --all` 和 `usage freetier --all` 取模型的方式不同：
 
 ```ts
-// usage/free.ts:131-133 —— 只保留有效且有初始额度的模型
+// usage/free.ts:129-131 —— 只保留有效且有初始额度的模型
 let quotas = modelFlag
   ? allQuotas
   : allQuotas.filter((quota) => quota.quotaStatus === "VALID" && quota.quotaInitTotal > 0);
 ```
 
 ```ts
-// usage/freetier.ts:137-139 —— 直接取全部模型目录
+// usage/freetier.ts:132-134 —— 直接取全部模型目录
 if (!modelFlag) {
   models = (await fetchAllModels(ctx.client)).map((model) => model.name);
 }
@@ -71,7 +71,7 @@ if (!modelFlag) {
 然后逐个调用 `batchActivateFreeTierOnly`，遇到失败就停：
 
 ```ts
-// freetier.ts:233-249
+// freetier.ts:233-248
 if (failureModels.length > 0) {
   failed.push(name);
   ...
@@ -106,7 +106,7 @@ attempted: [ 'qwen4-max', 'qwen3.8-max' ] exit: 1
 
 与 Issue 中的输出逐字一致。剩下 3 个有额度的模型没有被调用。
 
-**A3（疑似）**：`--off --all` 会先用全部模型目录调用 `queryFreeTierOnlyStatus`（`freetier.ts:149-155`）。`usage free` 里有一段注释明确说“完整目录可能超过状态接口的批量上限，触发服务端错误”（`free.ts:157-158`），所以 `free` 只查过滤后的模型。`freetier --off --all` 没有这么做。我在测试里假设上限为 3 时，`--off --all` 在查询状态这一步就失败了。真实上限是多少、目录有多大，本环境无法验证，所以列为疑似。
+**A3（疑似）**：`--off --all` 会先用全部模型目录调用 `queryFreeTierOnlyStatus`（`freetier.ts:143-148`）。`usage free` 里有一段注释明确说“完整目录可能超过状态接口的批量上限，触发服务端错误”（`free.ts:154-155`），所以 `free` 只查过滤后的模型。`freetier --off --all` 没有这么做。我在测试里假设上限为 3 时，`--off --all` 在查询状态这一步就失败了。真实上限是多少、目录有多大，本环境无法验证，所以列为疑似。
 
 ### 修复建议
 
@@ -217,7 +217,7 @@ export function skillSource(flags: Selection) {
 `--all` 走 OSS，`runRegistryLifecycle` 的目标列表是安装记录（`skill-lock.json`）里的 OSS 条目：
 
 ```ts
-// skill/registry-lifecycle.ts:94-101
+// skill/registry-lifecycle.ts:101-107
 const installed = new Map(selectedEntries(flags, lock));
 const names =
   requested === "all"
@@ -286,7 +286,7 @@ export async function requestCatalog<Data>(ctx: CatalogContext, path: string) {
   try {
     response = await ctx.client.requestJson<...>({ method: "GET", path });
   } catch (error) {
-    if (error instanceof BailianError && error.httpStatus === 404) {
+    if (error instanceof BailianError && error.api?.httpStatus === 404) {
       throw new BailianError(
         ctx.localize({
           "en-US": `The cloud Skill catalog is not available at ${ctx.client.baseUrl}.`,
@@ -306,7 +306,7 @@ export async function requestCatalog<Data>(ctx: CatalogContext, path: string) {
 }
 ```
 
-（`BailianError` 上 HTTP 状态码的字段名以实际实现为准；输出里是 `http_status`。）
+（HTTP 状态码在 `BailianError.api.httpStatus`，见 `core/src/errors/base.ts:5`、`errors/api.ts:39`。）
 
 **2. `skill update` 空结果时提示（B2）**
 
