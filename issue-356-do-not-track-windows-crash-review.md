@@ -312,3 +312,70 @@ export async function runToExit(cli: Cli, argv?: string[]): Promise<void> {
 
 - 请维护者确认实际的 `node -v` 和 Windows build，并直接跑报告者的纯 Node 复现脚本，先确认维护者环境里有没有这个上游 bug。
 - 无论能不能复现，上面的代码改动风险都很低：Node 下仍然有 1 秒上限，Bun 行为不变。不必等到稳定复现才修。
+
+## 补充（2026-12-02）：Node 下改为自然退出的回归评估
+
+> 方法：在本地临时目录克隆第三方仓库 main `8a30916`，`pnpm install` 后用 `node --import tsx packages/cli/src/main.ts` 跑真实 CLI（Linux，Node 22.23.5）。临时在 `runToExit` 里加了开关，对比“强制退出”和“自然退出 + 1 秒 `unref` 兜底”。命令为 `text chat --message hi`，`DASHSCOPE_BASE_URL` 指向本地 mock（keep-alive 120 秒）。挂起的网络用一个只接受连接、从不响应的本地代理（`HTTPS_PROXY`）模拟。**没有 Windows 环境**，以下都是 Linux 结果。
+
+### 实测结果
+
+| 场景 | 强制退出（现状） | 自然退出 + 1 秒兜底 | 自然退出 + 兜底 + 关闭连接池 |
+| --- | --- | --- | --- |
+| 正常网络，`DO_NOT_TRACK=1` | 立即退出 | 立即退出（+1ms） | 立即退出 |
+| 正常网络，遥测开启 | 立即退出 | 立即退出（+1ms） | 立即退出 |
+| 遥测上报挂起 | 等 1 秒遥测超时后退出 | 同左，没有额外等待 | 同左 |
+| **更新检查挂起** | 3 秒超时后退出（约 4.1 秒） | **兜底触发，多等 1 秒**（约 5.0 秒），残留句柄 `TCPSocketWrap` | 立即退出（约 4.0 秒） |
+| 遥测和更新检查都挂起 | 约 5.1 秒 | 约 6.1 秒，兜底触发 | 约 5.1 秒 |
+| 2 MB 输出，读取方延迟 3 秒才读 | 2,000,001 字节完整 | 2,000,001 字节完整 | — |
+
+另外用纯脚本确认：Node 的全局 `fetch` 和 undici 7.30.3 的 `fetch`，在服务器保持 keep-alive 时，空闲连接**不会**撑住进程（自然退出用时 40–120ms）。也就是说，Issue #294 那种几十秒的滞留在 Node 下不会因为自然退出而重现，那个问题只出在 Bun。
+
+### 发现的回归：更新检查超时后多等 1 秒
+
+- 更新检查用 `AbortSignal.timeout(3000)` 中止请求（`update-checker.ts:172`），但经过代理时，中止后到代理的 TCP 连接没有被关掉，留在事件循环里。强制退出时这不是问题；自然退出时进程要等它，最终靠 1 秒兜底强制退出。
+- 更新检查失败时不写 `lastChecked`（`update-checker.ts:333`，`if (!latest) return;`，即 PR #306 审查中的 P2，至今未修）。所以在访问不了 npm registry 的环境（内网、代理、沙箱），**每条命令**都会多等这 1 秒。
+- 更要紧的是：兜底触发时，进程是带着活动句柄 `process.exit()` 的，这正是 Issue #356 的崩溃前提。在 Windows + 受影响的 Node 上，这条路径**仍可能崩溃**。
+
+**补救**：Node 分支在设置退出码之后、注册兜底定时器之前，主动关闭 undici 的全局连接池：
+
+```ts
+import { getGlobalDispatcher } from "undici";
+
+export function exitAfterFlush(code: number): void {
+  process.exitCode = code;
+  if (process.versions.bun) {
+    process.exit(code);
+    return;
+  }
+  // 关闭残留连接（包括被中止但没关掉的代理隧道），让进程能立即自然退出。
+  void getGlobalDispatcher().destroy().catch(() => undefined);
+  setTimeout(() => process.exit(code), 1000).unref();
+}
+```
+
+实测加上这一行后，上表所有场景都立即自然退出，兜底没有再触发，退出码和输出都正常，stderr 没有多出未处理的 rejection。前提是 CLI 的所有请求都走 undici 全局 dispatcher（`core/src/client/transport.ts` 和 `http.ts` 都用 `getGlobalDispatcher()`）；如果某处自建了 `Agent` 或用了 `node:http`，需要一并关闭。另外建议顺手修 P2：更新检查失败也写 `lastChecked`，不要每次都等 3 秒。
+
+### 之前解决的问题会不会重现
+
+| 之前的问题 | 来源 | Node 自然退出后 | 依据 |
+| --- | --- | --- | --- |
+| Bun 二进制 keep-alive 滞留约 50 秒 | Issue #294、PR #306 | 不会。Bun 分支仍立即强制退出，行为不变 | 代码路径不变 |
+| Bun 下管道输出被截断 | PR #306 P1 | 不会。`flushOutput(null)` 仍在退出前执行，Bun 分支不变 | 代码路径不变 |
+| Node 下读取方慢时输出被截断 | PR #348 | 不会，而且更稳。Node 自然退出会等所有写入完成，兜底定时器在 `flushOutput` 之后才开始计时 | 实测 2 MB 输出、读取方延迟 3 秒，完整 |
+| Node 下 keep-alive 滞留 | Issue #294 中 npm 版约 4 秒 | 不会。undici 空闲连接不撑住进程；异常残留由关闭连接池和 1 秒兜底处理 | 实测 |
+| 进程无限挂起 | — | 不会。1 秒兜底是硬上限（定时器 `unref` 只是自身不保活，有其他句柄时照样会触发） | 实测兜底按时触发 |
+
+### 最没有把握的地方
+
+1. **自然退出在 Windows 上是不是真的避开了 Node 的 bug。** 这是整个方案的前提，但我没有读 nodejs/node#56645、#58091、#61999，也没有 Windows 机器。从机制上推断：自然退出发生在事件循环已经没有活动句柄、线程池里也没有在途任务的时候，不应该再有线程向主循环发 async 通知。但这是推断，不是验证。如果那个 bug 在“正常退出时的环境清理”里也能触发（比如与 V8 平台线程、inspector 线程或 Node 内部的 worker 有关，而不是线程池），自然退出就救不了。必须在 Windows + Node 24.10.0 上用报告者的复现方式跑足够多次才能下结论。
+2. **兜底路径仍是强制退出。** 只要还有关不掉的句柄（线程池里卡住的 DNS 查询、文件操作，或不走 undici 的连接），1 秒后仍会 `process.exit()`，在受影响的 Node 上仍可能崩。关闭连接池能消除已知的网络残留，但 `getaddrinfo` 这类线程池任务无法取消。
+3. **退出时序变化暴露原本被掩盖的行为。** 过去强制退出会把命令结束后的一切直接砍掉；现在 Node 会多活一小会儿（正常 0ms，异常最多 1 秒）。这期间如果有晚到的未处理 rejection，会让进程以退出码 1 退出并打印堆栈；如果有晚到的写输出，会污染 JSON 输出；`beforeExit` 事件也会开始触发。本次只测了 `text chat` 一个命令，没有覆盖 MCP、批量、轮询、`config ui` 这类会建立长连接或子进程的命令。
+4. **错误路径（`handleError`）没有实测。** 建议同步改，但没有跑失败场景（401、超时、参数错误）对比退出码和输出。
+5. **Linux 结果不能直接代表 Windows。** 句柄关闭时序、代理隧道行为在 Windows 上可能不同，上面“立即退出”的数据只说明 Linux 下没有回归。
+
+### 建议补充的验证
+
+- Windows + Node 24.10.0：改动前后各跑 50 次以上（`DO_NOT_TRACK=1`，带网络请求），改动前应能复现崩溃，改动后应为 0 次。
+- 同一环境下模拟访问不了 npm registry（让更新检查超时），确认关闭连接池后兜底不触发、不崩溃。
+- Windows 上的 Bun 二进制回归：确认 Issue #294 的滞留没有回来。
+- 对每类命令（普通请求、流式、MCP、批量轮询、`config ui`、`auth login`）各跑一次，检查退出时间、退出码、stdout 是否被污染。
