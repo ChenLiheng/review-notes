@@ -379,3 +379,86 @@ export function exitAfterFlush(code: number): void {
 - 同一环境下模拟访问不了 npm registry（让更新检查超时），确认关闭连接池后兜底不触发、不崩溃。
 - Windows 上的 Bun 二进制回归：确认 Issue #294 的滞留没有回来。
 - 对每类命令（普通请求、流式、MCP、批量轮询、`config ui`、`auth login`）各跑一次，检查退出时间、退出码、stdout 是否被污染。
+
+## 防御性修复方案（2026-12-02，推荐落地版本）
+
+目标：在**还没有 Windows 实测**的前提下，把改动范围和回归风险压到最小。原则是：只改出问题的平台，先清掉已知残留，保留强制退出作为上限，并留一个不用发版就能回退的开关。
+
+### 改动
+
+新建 `packages/runtime/src/exit.ts`，统一成功路径和错误路径的退出：
+
+```ts
+import { getGlobalDispatcher } from "undici";
+
+const NATURAL_EXIT_GRACE_MS = 1000;
+
+/**
+ * 是否让进程自然退出，而不是立即 process.exit()。
+ * - Bun：始终强制退出（keep-alive 滞留，Issue #294）。
+ * - Windows + Node：自然退出（Node < 24.20 的 libuv 断言，Issue #356）。
+ * - 其他平台：保持现状（强制退出）。
+ * BAILIAN_EXIT_MODE=force|natural 用于排障和紧急回退。
+ */
+function shouldExitNaturally(): boolean {
+  if (process.versions.bun) return false;
+  const mode = process.env.BAILIAN_EXIT_MODE;
+  if (mode === "force") return false;
+  if (mode === "natural") return true;
+  return process.platform === "win32";
+}
+
+/** 输出已 flush 之后调用。 */
+export function exitProcess(code: number): void {
+  process.exitCode = code;
+  if (!shouldExitNaturally()) {
+    process.exit(code);
+    return;
+  }
+  // 关闭残留连接（含被中止但未关闭的代理隧道），让事件循环能立即清空。
+  try {
+    void getGlobalDispatcher().destroy().catch(() => undefined);
+  } catch {
+    // 退出流程不能抛错
+  }
+  // 兜底上限：仍有关不掉的句柄时，最多再等 1 秒。
+  setTimeout(() => process.exit(code), NATURAL_EXIT_GRACE_MS).unref();
+}
+```
+
+调用点：
+
+| 位置 | 改动 |
+| --- | --- |
+| `create-cli.ts` `runToExit` | `process.exit(process.exitCode ?? 0)` → `exitProcess(process.exitCode ?? 0)` |
+| `error-handler.ts` `handleError` | `process.exit(code)` → `exitProcess(code)`；返回类型从 `Promise<never>` 改为 `Promise<void>`，并检查调用方在它之后没有继续执行的逻辑 |
+| Ctrl-C、EPIPE、stdout 错误 | 不改，仍立即强制退出 |
+
+### 为什么这样设计
+
+| 设计点 | 防御的风险 |
+| --- | --- |
+| 只在 Windows + Node 改行为 | Linux/macOS 和所有 Bun 二进制的退出行为与现状完全一致，上一节列出的“暴露被掩盖行为”等风险只出现在原本就会崩的平台上 |
+| 不按 Node 版本号判断 | 受影响版本范围（v23.x、v24.0–24.19）来自报告者，未核实；按平台判断，版本范围说错也不会漏 |
+| 先 `destroy()` 连接池 | 消除实测到的残留连接（更新检查超时后多等 1 秒），也减少兜底强制退出的机会 |
+| 保留 1 秒强制退出兜底 | 自然退出有句柄残留时不会挂住，最坏比现状多 1 秒 |
+| `BAILIAN_EXIT_MODE` 开关 | Windows 上如果出现新问题，用户设 `force` 即可回到现状；排障时可在 Linux 上设 `natural` 复现 Windows 的退出路径 |
+| 错误路径一起改 | 命令发过请求后失败，同样会撞上断言，退出码会从业务错误码变成 `0xC0000409` |
+
+### 配套（低风险，建议同一版本发布）
+
+1. 更新检查失败也写 `lastChecked`（可用较短的退避，如 1 小时），避免无法访问 npm 的环境每条命令都等 3 秒超时。这是 PR #306 审查中的 P2。
+2. 安装文档的 Windows 部分写明推荐 Node `>= 24.20.0` 或 22.x。不改 `engines`。
+3. changelog 写明：修复 Windows + Node 下设置 `DO_NOT_TRACK=1` 时偶发的 `0xC0000409` 崩溃；新增 `BAILIAN_EXIT_MODE` 环境变量。
+
+### 测试
+
+- 单测：mock `process.platform`、`process.versions.bun`、`BAILIAN_EXIT_MODE`，断言 `shouldExitNaturally` 的各个分支；mock `process.exit`，断言自然退出分支不立即调用、1 秒后调用。
+- Linux CI：`BAILIAN_EXIT_MODE=natural` 跑一遍现有的 `run-to-exit.e2e.test.ts` 和 http e2e，用 Linux 先覆盖 Windows 的退出路径；加“更新检查挂起”用例，断言不触发兜底。
+- Windows CI：Node 24.10.0 / 最新 24.x / 22.x 矩阵，`DO_NOT_TRACK=1` 带网络请求连续 50 次以上，断言退出码与 stderr；Bun 二进制单独一项，确认没有滞留。
+- 发版前：请 Issue 报告者用 Node 24.10.0 + 预发布版本按原方式复测。
+
+### 仍然存在的风险
+
+- 自然退出能避开上游 bug 仍是推断（见上一节第 1 点）。这个方案保证的是：即使推断错了，行为也不会比现状差（最坏多 1 秒，且有开关回退）。
+- 兜底触发时仍是强制退出，线程池中无法取消的任务（如卡住的 DNS 查询）仍可能在受影响的 Node 上触发崩溃。根治只能靠用户升级 Node。
