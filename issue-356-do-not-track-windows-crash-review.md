@@ -186,3 +186,44 @@ export async function runToExit(cli: Cli, argv?: string[]): Promise<void> {
 1. 请报告者用 2.13.0 + `DO_NOT_TRACK=1` 复测，确认受影响版本范围（R4）。
 2. 在 Windows + Node 24 上按 Issue 的方式复现，再分别试方案 A 和方案 B。
 3. 选定方案后补 Windows CI 用例（R3），然后发补丁版本，并在 changelog 中说明修复了 `DO_NOT_TRACK=1` 下 Windows 崩溃的问题。
+
+## 补充（2026-12-02）：Issue 新评论
+
+> 来源：未登录状态通过网页读取 Issue 页面（本会话无法用 GitHub API 读取该仓库）。评论内容为转述，未逐字引用。Issue 仍为打开状态，维护者 `hopelynd` 于 2026-12-01 加了 `question` 标签，没有关联分支或 PR。
+
+### 评论 1：维护者 `hopelynd`（2026-12-01）
+
+- 按相同方式复现了 6 次，全部退出码 0、输出合法 JSON，**没有复现崩溃**。
+- 标记为待补充信息，要求提供：最小复现（完整的 `execFile` 参数和环境变量）、失败时完整的 stderr、`node -v`、`npm -v`、`npm list -g bailian-cli`，以及父进程的情况。
+- 没有可靠复现前不发推测性修复；下游可以继续用"后台查额度时不强制设置 `DO_NOT_TRACK=1`"的规避方式。
+- 引用了下游 `Javis603/token-monitor` 的 issue #1734 和 PR #1753。
+
+### 评论 2：报告者 `mamaruo`（2026-12-01）
+
+- 根因归到 Node.js 在 Windows 上的上游 bug（nodejs/node#56645、#58091），已在 nodejs/node#61999 修复并回移到 **Node v24.20.0**。这个 bug 加上 PR #348 在 2.13.0 引入的强制 `process.exit()`，才会崩溃。
+- **更正了版本**：回归从 2.13.0 开始，不是 2.14.0。交互式 PowerShell 中设置 `DO_NOT_TRACK=1` 也会崩。
+- 不设置 `DO_NOT_TRACK=1` 时，遥测 flush 大约 250–300ms 的延迟掩盖了这个竞争。
+- 给了两个纯 Node 的复现脚本和前后对比：
+
+| 环境 | 结果 |
+| --- | --- |
+| Node v24.10.0 + CLI 2.13.0 / 2.14.0 + `DO_NOT_TRACK=1` | 崩溃 |
+| Node v24.22.3 + CLI 2.13.0 / 2.14.0 + `DO_NOT_TRACK=1` | 退出码 0（1/1、6/6） |
+| 纯 Node 复现脚本，v24.10.0 | 5/5 崩溃 |
+| 纯 Node 复现脚本，v24.22.3 | 5/5 正常 |
+
+- 建议：`runToExit` 只在 Bun 下（`process.versions.bun`）强制 `process.exit()`，Node 下自然退出；或者在文档中写明 Windows 需要 Node >= 24.20.0，然后关闭 Issue。
+
+### 与本文结论的对照
+
+| 本文条目 | 新评论后的状态 |
+| --- | --- |
+| R1（`runToExit` 强制退出是触发条件） | **得到报告者证实**。补充了上游根因：Node < 24.20.0 在 Windows 上的 bug。强制退出是"放大器"，不是唯一原因 |
+| R2（遥测开关改变退出时序） | **得到证实**：报告者测出遥测 flush 约 250–300ms 掩盖了竞争 |
+| R3（缺 Windows 测试） | 仍成立。维护者复现失败，很可能是用了 >= 24.20.0 的 Node；Windows CI 应固定一个旧版 Node（如 24.10.0）才能覆盖 |
+| R4（受影响版本应为 2.13.0 起） | **已由报告者确认**：2.13.0 起受影响 |
+
+- 维护者没复现，最可能的原因是 Node 版本不同。维护者的评论没有给出自己的 `node -v`，回复时应优先核对这一点。
+- 报告者建议的修复就是本文的**方案 B**。考虑到上游已修复，方案 B 和"文档写明 Node 最低版本"可以组合：代码上 Node 不强制退出，文档里注明 Windows 推荐 Node >= 24.20.0。
+- `package.json` 的 `engines` 如果改成 `>=24.20.0` 会影响 Node 20/22 用户，不建议；只在 Windows 的安装说明里注明即可。
+- **未核实**：nodejs/node#56645、#58091、#61999 的内容及回移版本，本次没有逐条打开核对；也没有在 Windows 上运行报告者的脚本。
