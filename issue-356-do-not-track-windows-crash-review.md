@@ -148,7 +148,7 @@ export async function runToExit(cli: Cli, argv?: string[]): Promise<void> {
 }
 ```
 
-需要注意：`unref` 的定时器不会让进程保持运行，所以有 keep-alive 连接残留时，进程会挂到连接关闭为止，而不是 2 秒后强制退出。如果要保证 Node 下也有上限，就不要 `unref`，代价是没有残留句柄时也要等满 2 秒。要么接受这一点，要么改用方案 A。
+~~需要注意：`unref` 的定时器不会让进程保持运行，所以有 keep-alive 连接残留时，进程会挂到连接关闭为止，而不是 2 秒后强制退出。~~（2026-12-02 更正：这段判断有误。`unref` 只表示定时器本身不让事件循环保持运行。有 keep-alive 连接残留时，事件循环仍在运行，定时器照样会到点触发并强制退出；没有残留句柄时，进程立即自然退出，不用等定时器。所以 `unref` 的兜底定时器正好同时满足“通常立即退出”和“最长不超过 N 秒”两个要求。）
 
 ### 方案 C：命令结束时主动关闭 HTTP 连接池
 
@@ -240,3 +240,75 @@ export async function runToExit(cli: Cli, argv?: string[]): Promise<void> {
 - 报告者建议的修复就是本文的**方案 B**。考虑到上游已修复，方案 B 和"文档写明 Node 最低版本"可以组合：代码上 Node 不强制退出，文档里注明 Windows 推荐 Node >= 24.20.0。
 - `package.json` 的 `engines` 如果改成 `>=24.20.0` 会影响 Node 20/22 用户，不建议；只在 Windows 的安装说明里注明即可。
 - **未核实**：nodejs/node#56645、#58091、#61999 的内容及回移版本，本次没有逐条打开核对；也没有在 Windows 上运行报告者的脚本。
+
+## 修复意见（2026-12-02）
+
+> 基于第三方仓库 main `8a30916`（2026-12-02）重新核对。`runToExit` 仍在 `packages/runtime/src/create-cli.ts:590-596`，没有变化。
+
+### 结论
+
+**采用方案 B：Node 下不再立即 `process.exit()`，改为设置退出码后自然退出，再加一个 `unref` 的兜底定时器；Bun 下保持立即强制退出。** 同时在文档里写明 Windows 推荐的 Node 版本。不建议只写文档、不改代码。理由：
+
+- 包的 `engines` 是 `>=18.17.0`（`packages/cli/package.json:72`），npm 不会阻止用户在受影响的 Node 24.0–24.19 上安装。只写文档，用户仍会碰到崩溃。
+- 根因虽然在 Node，但触发条件是我们的强制退出。Node 下自然退出本来就是正常做法；强制退出只是为了解决 Bun 二进制的 keep-alive 滞留（Issue #294）。
+- 方案 A（`setImmediate` 让出一轮）只是缩小竞争窗口，不能保证消除，不推荐。不要靠遥测 flush 的 250–300ms 延迟来“掩盖”竞争。
+
+### 建议的改动
+
+```ts
+// packages/runtime/src/create-cli.ts
+const NODE_EXIT_GRACE_MS = 1000;
+
+/** 输出已写完后结束进程。Bun 立即退出；Node 自然退出，最多再等 NODE_EXIT_GRACE_MS。 */
+export function exitAfterFlush(code: number): void {
+  process.exitCode = code;
+  if (process.versions.bun) {
+    process.exit(code);
+    return;
+  }
+  // 没有残留句柄：进程马上自然退出，定时器不会触发。
+  // 有残留句柄（例如 keep-alive 连接）：最多等 NODE_EXIT_GRACE_MS 后强制退出，
+  // 这时线程池通知早已处理完，不会再撞上 libuv 断言。
+  setTimeout(() => process.exit(code), NODE_EXIT_GRACE_MS).unref();
+}
+
+export async function runToExit(cli: Cli, argv?: string[]): Promise<void> {
+  trackStreamWrites(process.stdout);
+  trackStreamWrites(process.stderr);
+  await cli.run(argv);
+  await flushOutput(null);
+  exitAfterFlush(process.exitCode ?? 0);
+}
+```
+
+同样的问题还出现在其他退出点，建议一起改：
+
+| 位置 | 现状 | 建议 |
+| --- | --- | --- |
+| `packages/runtime/src/error-handler.ts:22`（`handleError`） | flush 后立即 `process.exit(code)`。命令发过网络请求再失败（如 401、超时），同样可能在 Windows + 受影响 Node 上崩溃，退出码会从业务错误码变成 `0xC0000409` | 改用 `exitAfterFlush(code)`。返回类型 `Promise<never>` 需要相应调整（调用方在它之后不应再有逻辑） |
+| `create-cli.ts:178`、`:200`（Ctrl-C） | 强制退出 | 保持不变。用户中断时要求立刻退出，偶发断言可以接受 |
+| `create-cli.ts:206`、`:213`（EPIPE / stdout 错误） | 强制退出 | 保持不变。管道已断，自然退出可能挂住 |
+
+注意事项：
+
+- 兜底时间取 1 秒即可。undici 空闲连接的 keep-alive 默认 4 秒，正常情况下 Node 不会被它挂住；如果实测 Node 下仍有句柄残留，1 秒上限也比 Issue #294 的约 50 秒好得多。
+- `process.exitCode` 在 `exitAfterFlush` 之后不能再被改写，否则自然退出和兜底退出的退出码可能不一致。兜底定时器里显式传 `code`，就是为了避免这个问题。
+- 改动后要重跑 PR #348 的 e2e（`packages/runtime/tests/run-to-exit.e2e.test.ts`），确认 Node 和 Bun 下管道输出都不被截断、进程不滞留。
+
+### 文档
+
+- 在安装说明的 Windows 部分写明：推荐 Node `>= 24.20.0` 或 22.x LTS；Node 23.x、24.0–24.19 上存在上游 bug（nodejs/node#61999 修复）。
+- 不建议把 `engines` 改成 `>=24.20.0`：会挡住 Node 18/20/22 用户，而这些版本是否受影响也不清楚。
+- 顺带：根目录 `package.json` 的 `engines`（`^22.18.0 || >=24.11.0`，开发用）与发布包的 `>=18.17.0` 不一致，可以另行确认发布包实际支持的最低版本。
+
+### 测试
+
+1. Windows CI 增加 Node 版本矩阵：`24.10.0`（受影响，用来复现）、最新 24.x、22.x。Bun 二进制单独一项。
+2. 用例：本地 mock HTTP 服务 + `DO_NOT_TRACK=1`，用 `execFile(node, [bailian.mjs, ...], { windowsHide: true, cwd: os.tmpdir() })` 跑一个发网络请求的命令，连续 20 次以上，断言退出码都是 0、stderr 没有 `Assertion failed`；再跑一个返回 401 的请求，断言退出码是业务错误码。
+3. 在 Node 24.10.0 上先确认改动前能稳定复现崩溃，否则这个用例证明不了修复有效。报告者在 16 核机器上 5/5 复现，CI 机器核数少，可能需要更多轮次。
+4. 增加一个 Node 下的滞留用例：命令里留一个 keep-alive 连接，断言进程在 1 秒兜底时间内退出。
+
+### 给维护者的回复要点（如需回复，由用户自行发出）
+
+- 请维护者确认实际的 `node -v` 和 Windows build，并直接跑报告者的纯 Node 复现脚本，先确认维护者环境里有没有这个上游 bug。
+- 无论能不能复现，上面的代码改动风险都很低：Node 下仍然有 1 秒上限，Bun 行为不变。不必等到稳定复现才修。
