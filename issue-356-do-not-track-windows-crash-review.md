@@ -291,7 +291,7 @@ export async function runToExit(cli: Cli, argv?: string[]): Promise<void> {
 
 注意事项：
 
-- 兜底时间取 1 秒即可。undici 空闲连接的 keep-alive 默认 4 秒，正常情况下 Node 不会被它挂住；如果实测 Node 下仍有句柄残留，1 秒上限也比 Issue #294 的约 50 秒好得多。
+- 兜底时间取 1 秒即可。Node 下自然退出时是否会被 undici 的空闲 keep-alive 连接拖住（undici 默认 keep-alive 4 秒），**本次未验证**；即使会，1 秒上限也比 Issue #294 的约 50 秒好得多。
 - `process.exitCode` 在 `exitAfterFlush` 之后不能再被改写，否则自然退出和兜底退出的退出码可能不一致。兜底定时器里显式传 `code`，就是为了避免这个问题。
 - 改动后要重跑 PR #348 的 e2e（`packages/runtime/tests/run-to-exit.e2e.test.ts`），确认 Node 和 Bun 下管道输出都不被截断、进程不滞留。
 
