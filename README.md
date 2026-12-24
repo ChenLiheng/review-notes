@@ -26,3 +26,5 @@
 | [telemetry-uid-lock-review.md](telemetry-uid-lock-review.md) | PR 审查：第三方仓库 PR #314 中 `telemetry-uid` 的 mkdir 锁问题，及无锁、带锁两种落地方案（含完整代码与压测结果） |
 
 代码基线：第三方仓库 main `cadc301d`（v2.8.4）。状态：讨论稿。
+
+> 提交验证记录：用于确认本仓库的本地 Git 提交流程可用。
