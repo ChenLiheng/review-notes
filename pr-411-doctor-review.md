@@ -1,6 +1,6 @@
 # PR #411 · bl doctor 复审与修复方案
 
-> **最新复核** 2026-12-25 · [第六轮 70f23194](#review-70f23194) · 主要问题已修复，仍有 8 项待处理。历史记录见[第五轮](#review-483dc478)及下方记录。
+> **最新复核** 2026-12-25 · [第七轮 298db9d3](#review-298db9d3) · 上轮 8 项基本已修复，新增恢复目标串域、预发站点判定和数据异常处理问题。历史记录见[第六轮](#review-70f23194)及下方记录。
 
 - 日期 2026-12-25（上海时间）。对象 [modelstudioai/cli #411](https://github.com/modelstudioai/cli/pull/411)，状态 Open，未合并。
 - 审查版本 `feat/doctor@9a3f5abd6e8b9b8346978f151232f9827fca579a`，GitHub 返回的目标分支基线 `main@0a2a6dff8f17afd00106ff60ab626567e85f3091`。按 head 核验现象，不把所有问题都归因于此次新增。原评审未给 SHA，行号以表中固定链接为准。
@@ -1666,3 +1666,108 @@ OpenAPI 账号来源也应沿用同一规则：
     const canExchange = client.canExchangeConsoleCredential();
 
 doctor 报告使用 hasCachedConsoleSession，普通业务命令判断换票能力时使用 canExchangeConsoleCredential。现有 hasCredential 的其他鉴权域分支保持不变；如果调用方需要同时表达两种状态，结构化字段应分别命名为 `has_cached_console_session` 和 `can_exchange_console_credential`。
+
+<a id="review-298db9d3"></a>
+
+## 第七轮复核：自动评审结论核验
+
+- 日期：2026-12-25。
+- 复核 head：`298db9d3c80854675d360d7cbe631f3fdd9a0f00`。
+- 本轮为静态复核，未运行 CLI 仓库测试、真实服务请求或原生 Windows 测试；没有修改 CLI 仓库。
+- 上一轮 R1–R8 在当前代码中均能看到对应修复。自动评审新增 5 项中，2 项 P1 和 2 项 P2 属实，另 1 项需要补充调用链测试后再定性。
+
+### A1 · 模型回退不应改变控制面凭证（P1，条件性）
+
+自动评审指出：命名配置缺少模型 Key 时回退到 default，可能同时借用 default 的 Console 会话。当前 `local-context.ts` 使用 `modelSources` 描述模型域，`sources` / `controlSources` 描述控制面；按当前调用链，模型回退并不会自动替换原始 `ctx.sources`，因此该问题尚未被静态代码直接证明。
+
+但这是必须固定的边界，建议增加回归测试：命名配置 `team` 无模型 Key、`default` 有模型 Key 和 Console Token 时，模型查询可以走 default，而 Console / OpenAPI 查询、报告凭证来源和账号归属必须仍为 `team`。若测试能证明 `options.sources` 在某条路径上已被替换为回退配置，则该项升级为 P1 并按 A2 的域隔离方案修复。
+
+### A2 · 模型回退覆盖共享恢复配置（P1，确认属实）
+
+位置：[create-cli.ts:496-501](https://github.com/modelstudioai/cli/blob/298db9d3c80854675d360d7cbe631f3fdd9a0f00/packages/runtime/src/create-cli.ts#L496-L501)。当前 `setRecoveryConfigName("default")` 同时修改 `settings.recoveryConfigName` 和 reporter 的恢复配置。模型域回退后，Console 重新登录、日志开通、监控开通等控制面建议可能都指向 default，进而修改错误账号。
+
+建议把恢复目标拆为鉴权域字段，不再用一个共享可变字段：
+
+    interface RecoveryTargets {
+      model?: string;
+      control?: string;
+    }
+
+    ctx.setRecoveryTarget?.("model", "default");
+
+    function recoveryConfigFor(
+      domain: "model" | "control",
+      settings: Settings,
+    ): string | undefined {
+      return domain === "model"
+        ? settings.modelRecoveryConfigName
+        : settings.controlRecoveryConfigName;
+    }
+
+模型 Key、API Key 失败提示只读取 `modelRecoveryConfigName`；Console、日志、监控和授权建议只读取 `controlRecoveryConfigName`。报告 target 中应同时保存两个非敏感配置名，避免转换层再次丢失域信息。
+
+### A3 · 显式 default 的监控开通命令丢失配置（P1，确认属实）
+
+位置：[delivery-status.ts:138-145](https://github.com/modelstudioai/cli/blob/298db9d3c80854675d360d7cbe631f3fdd9a0f00/packages/commands/src/commands/monitor/delivery-status.ts#L138-L145)。`commandTargetArgs()` 已支持 `recoveryConfigName`，但 `renderStatus()` 的 target 只传了 `configName`，没有传 `settings.recoveryConfigName`。当前激活 `team`、显式查看 `default` 时，复制建议可能不带 `--config default`。
+
+建议直接补齐 target：
+
+    renderStatus(
+      cmsSlrAuthorized,
+      status,
+      deliverySwitch,
+      identity,
+      {
+        workspaceId: settings.workspaceId,
+        consoleRegion: settings.consoleRegion,
+        consoleSite: settings.consoleSite,
+        consoleSwitchAgent: settings.consoleSwitchAgent,
+        configName: settings.configName,
+        recoveryConfigName: settings.recoveryConfigName,
+      },
+      localize,
+    );
+
+并新增断言：`configName: "team"`、`recoveryConfigName: "default"` 时命令必须包含 `--config default`；没有显式 default 时仍应保留原有 profile 选择。
+
+### A4 · 预发公共模型地址导致团队套餐查询跳过（P2，确认属实）
+
+位置：[account.ts:854-887](https://github.com/modelstudioai/cli/blob/298db9d3c80854675d360d7cbe631f3fdd9a0f00/packages/commands/src/commands/doctor/account.ts#L854-L887)。当前先用 `tryModelStudioHost(ctx.client.baseUrl)` 判站点，再进入 `client.openApiQueryJson()`；但后者还会通过 provider 的 `resolveOpenApiHost()` 按缓存 OAuth / 签名凭证的站点重写主机。若 base URL 是公共或无法归因的地址、缓存凭证却明确绑定预发站点，当前会在安全解析之前提前返回 unknown。
+
+修复应优先读取已经验证的控制面路由，再决定是否发请求；读取过程必须 cached-only，不得刷新 STS、换票或写配置。推荐新增只读方法，例如 `client.peekResolvedOpenApiHost(defaultHost)`，内部复用 provider 的 `resolveHost`，然后由 doctor 对最终 host 做严格 cn/intl/pre 校验。无法确定时仍应停止查询，不能回退到北京。
+
+### A5 · MCP 损坏记录统计应先按宿主过滤（P2，确认属实）
+
+位置：[agent-config.ts:828-848](https://github.com/modelstudioai/cli/blob/298db9d3c80854675d360d7cbe631f3fdd9a0f00/packages/commands/src/commands/mcp/agent-config.ts#L828-L848)。当前先对整个注册表计算 `malformedCount`，再应用 `agentFilter`。当指定宿主没有记录、其他宿主存在损坏记录时，会把其他宿主的问题带入本宿主的结果。
+
+建议先构造目标宿主范围，再统计形状：
+
+    const scopedEntries = Object.entries(parsed.registrations).filter(
+      ([, record]) => !agentFilter || record?.agent === agentFilter,
+    );
+    const shaped = scopedEntries
+      .map(([, record]) => record)
+      .filter(
+        (record): record is ManagedRegistration =>
+          Boolean(record?.serverCode && record.agent),
+      );
+    const malformedCount = scopedEntries.length - shaped.length;
+
+全局 `doctor` 仍统计全部宿主；指定宿主的 `doctor agent --host` 只统计该宿主，并分别覆盖“真正空清单”和“目标宿主内全为损坏记录”。
+
+## 同一 head 仍需保留的其他问题
+
+以下问题不是本轮自动评审列出的内容，但在当前 head 中仍未完全消除：
+
+1. Windows 复制建议把危险参数替换为 `<value>`；该字符串本身含有 cmd 重定向符号，建议改为 `VALUE_REQUIRES_REENTRY` 等纯字母数字占位符。
+2. Console 工作空间响应为 `list: []` 且缺少 `total` 时，`inspectConsoleWorkspacePage()` 仍可能被探针当作有效会话页面；应标记为 inconclusive，除非服务端明确返回 `total: 0`。
+3. 模型限额记录包含 `null` 等非法行时，前面虽检测了缺少模型标识，后续 `quotas.map((quota) => quota.workspace_id)` 仍可能二次抛异常；应使用对象类型守卫后再取字段。
+4. 遥测 overview 的 `usages` 若不是数组，`slice().map()` 可能抛异常；应先验证数组及每个条目的 key/value 结构。
+
+## 本轮建议验收
+
+- 命名配置模型回退、控制面凭证不回退：至少覆盖 `team → default` 和 `default → team` 两个方向。
+- 显式 `--config default` 的日志/监控开通与重新登录命令必须携带正确配置。
+- 预发 cn、预发 intl、公共地址 + 预发缓存凭证、无法归因地址四种站点组合均应有测试。
+- MCP 指定宿主分别覆盖：无记录、目标宿主损坏、其他宿主损坏、混合正常记录。
+- 对 `null` 限额行、空 workspace 页、非法 `usages` 载荷运行异常隔离测试，确保单字段 unknown 而不是抛出整个报告。
