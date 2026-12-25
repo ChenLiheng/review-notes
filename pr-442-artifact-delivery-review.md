@@ -1,5 +1,7 @@
 # PR #442 · 产物交付与任务恢复复审
 
+> **[最新复审 · c4a4caf5](#followup)**　原 43 项中 34 项通过，9 项部分解决。另有 4 个可复现回归与 1 个协议兼容风险，建议暂缓合入。以下先保留原版记录。
+
 - 日期 2026-12-25（上海时间）。对象 [modelstudioai/cli #442](https://github.com/modelstudioai/cli/pull/442)，读取时为 Open，未合并。
 - 审查版本 `chore/download@395a6d0ba74c27b1778d09bada077d98f2aa8b84`，目标分支基线 `main@809fb0fd9d3e4849ec08363607eff80f5291fc45`。原评审未给 SHA，按问题语义对齐该 head，表中行号指向实际判断点。除明确对照基线的条目外，不推断缺陷引入时间。
 - 状态为建议修复后再合入。本文只记录核验与建议，未修改第三方仓库、发表评论或触发 CI。
@@ -516,3 +518,126 @@ makeOutputDirReadOnly 配合 chmod 依赖实际执行账户与平台权限语义
 | 25、27、28 | 截取地址汇报结果，执行 POSIX 路径解析，按字节成功、URL 打开失败的顺序统计同一信号监听数 | 使用内存输入，无真实文件系统变动 |
 
 没有运行 CLI 全量、单测或 e2e 套件，没有调用真实模型、MCP 服务、Windows 或网络文件系统。没有进行对抗性文件系统实验。不能据此断言发生过实际误删、越界写入、凭据外泄或生产事故。
+
+<a id="followup"></a>
+
+## 修复后复审 · c4a4caf5
+
+- 2026-12-25，PR 仍为 Open。对比 [395a6d0b → c4a4caf5](https://github.com/modelstudioai/cli/compare/395a6d0ba74c27b1778d09bada077d98f2aa8b84...c4a4caf59059d2922fd812d57623adbab058f4fb)，新增 1 个提交，37 个文件。最新 head 为 `c4a4caf59059d2922fd812d57623adbab058f4fb`，目标 main 仍为 `809fb0fd9d3e4849ec08363607eff80f5291fc45`。
+- **建议暂缓合入。** 原 43 项中 34 项的原触发条件已处理，9 项部分解决。另找到 4 个可在代码片段中复现的回归和 1 个取决于服务帧格式的新风险。回归与原项有交集，不累加计数。“通过”只评价旧问题，不能据此推断整个功能通过测试。
+- 建议先修 **R1、R3、S1**，再修目录兼容性 R2、R4。第 1 项需结合目录信任边界验收。若要求抵御不可信共享目录中的并发替换，当前仍不能关闭该项。R5 先用真实协议样本核对。
+
+| 编号 | 建议级别 | 现象 | 关联旧项 | 核验 |
+|---|---|---|---|---|
+| R1 | P1 | 正文读错被算作写错，失去重试和正确退出码 | 30、31 | 新旧管道对照及模拟 Response |
+| R2 | P2 | 缺失路径包含两个同名目录时，正常创建被判为目标变化 | 3 | 模拟目录身份 |
+| R3 | P1 | 长前缀强制多图可能预留同一路径 | 20、21、24 | 实际路径分配函数 |
+| R4 | P2 | 常用的 --out-dir . 预检失败 | 27 | 新旧目录解析对照 |
+| R5 | P2 待核实 | 成功码附说明文字的无音频终帧被当成错误 | 8 | 合成 SSE 帧，未证明服务会发送 |
+| S1 | P1 | stdout 回调先报错时缺少后续 error 监听 | 10 | Node Writable 子进程异常退出 |
+| S2–S4 | P2 / P3 | 无后缀视频判定、预览恢复提示、上传测试等待边界 | 5、33、39 | 解析片段及静态检查 |
+
+### R1 · 网络读取错误经 pipeline 转发，覆盖了原始来源
+
+[utils/download.ts:1425](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/runtime/src/utils/download.ts#L1425) 的 stopSource 无条件设置 writeFailed。它既处理 _write 和 _writev 回调，也在 1447 监听输出流的 error。Node pipeline 会在来源抛错时销毁输出流并把同一错误转发给它。1462 虽已记下原始错误，1473 仍把后来的布尔值交给 [utils/download.ts:849](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/runtime/src/utils/download.ts#L849)。因此即使首先失败的是 reader.read，最后也可能生成 GENERAL/publish。[utils/download.ts:1127](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/runtime/src/utils/download.ts#L1127) 只允许 NETWORK 重试。
+
+| 条件 | 上一版 | 当前版 |
+|---|---|---|
+| fetch 直接拒绝，ECONNRESET | 旧逻辑走网络分类 | NETWORK/download，可重试 |
+| 已写出首块，来源再抛 ECONNRESET 或带 ETIMEDOUT 的 terminated | NETWORK/download | GENERAL/publish，不可重试 |
+| 已写出首块，来源再抛裸 AbortError | 上抛给保存层 | GENERAL/publish，保存层新增的 AbortError 判断收不到原异常 |
+
+**修复与验收**　将第一个独立异常和来源一起记录。读取异常在来源迭代器 catch 标记，写入错误在写回调标记，输出流 error 负责停止上游且不覆盖已有来源。保留显式 PublishFileError 及外部取消优先级。[tests/download-publish.test.ts:2005](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/runtime/tests/download-publish.test.ts#L2005) 的读取用例直接拒绝 fetch，根本没进入正文管道。新增 200 响应先入队一块再让 controller.error，第二次成功，断言恰好两次请求、文件仅含第二次内容。再测正文内部 AbortError 为 TIMEOUT/download，写端 ETIMEDOUT 只请求一次。
+
+### R2 · 用目录段名称查找身份导致重复段误判
+
+[utils/download.ts:390](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/runtime/src/utils/download.ts#L390) 和 413 都按 segment 第一次匹配。若既有目录下 a/a 两层原先都缺失，创建后两个条目名字相同、ino 不同，421 的首次自检就用外层身份比较内层。模拟中 a/a 抛 changed，b/c 通过。上一版未按段名比对。[utils/output-dir.ts:26](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/core/src/utils/output-dir.ts#L26) 会先创建部分调用方的目录，因此不能推断每条 CLI 命令都触发。直接调用 publishFile 或预检后才创建多级父目录时可达。
+
+**修复与验收**　按从既有祖先起算的完整相对路径记录身份，或者在固定链上按深度对应。共享 ledger 更新时保留此前记录。测试两层同名均缺失、仅最后一层缺失、首次成功和第二次尝试，另检查真实身份变化仍失败。
+
+### R3 · 强制多图裁剪掉序号后没有避让
+
+[image/deliver-shared.ts:147](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/image/deliver-shared.ts#L147) 先拼 _001.png、_002.png，强制路径改为逐个调用 [shared/delivery.ts:190](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/shared/delivery.ts#L190)。用 180 个 ASCII 字符作前缀时，两个文件均变成同一段 176 字符加 .png。相同输入的普通模式第二个文件有 _1 后缀。旧强制模式保留两个不同的原名。[shared/delivery.ts:336](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/shared/delivery.ts#L336) 逐个预检，没有检查这一批路径是否唯一。确认的是重复预留，实际可能导致交付冲突或两个结果竞争同一目标，未实测覆盖用户文件。
+
+**修复与验收**　为序号、扩展名和必要的冲突后缀预留字节，只裁剪前缀。普通与强制共用同一确定名生成器，强制预检前验证批内唯一性，存在歧义就在计费前失败。[task/download.ts:248](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/task/download.ts#L248) 的长任务 ID 同样要给原 index 留空间。分别测 180 字节英文、多字节中文、两张图、已存在文件和空目录。单独补取 index 1 与全量的基础文件名应相同。
+
+### R4 · 目录参数错误沿用了文件名规则
+
+[utils/download.ts:639](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/runtime/src/utils/download.ts#L639) 对末尾点段抛 USAGE。显式 flagDir 经 [utils/output-dir.ts:23](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/core/src/utils/output-dir.ts#L23) 原样返回，再由 [shared/delivery.ts:364](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/shared/delivery.ts#L364) 交给预检。实测旧版将 `.`、`./` 解析为工作目录，`out/.` 解析为 out；新版三者全部拒绝。根目录已由空串修正为 /。
+
+**修复与验收**　目录遍历允许末尾点段，保留文件目标不能以点段结束的规则。继续检查真实目录类型及父目录段，避免改回提前规范化整个路径。补一个 --out-dir . 的命令级成功测试，并验证普通文件后接 /. 仍拒绝。
+
+### R5 · 成功码和普通 message 的优先级需要明确
+
+[shared/model-stream.ts:40](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/shared/model-stream.ts#L40) 识别 200 等成功码，但 [speech/synthesize.ts:1112](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/speech/synthesize.ts#L1112) 对没有音频数据或地址且 message 非空的帧再次判错。首帧给有效音频，末帧给 `{"code":200,"message":"OK","output":{"finish_reason":"stop"}}`，当前抛出消息为 OK 的异常，去掉 message 则正常结束。旧版只看 stop，已有测试 [output/speech-synthesize-output.test.ts:222](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/tests/output/speech-synthesize-output.test.ts#L222) 在成功帧内附带音频，未覆盖这种组合。
+
+**修复与验收**　先确认协议是否允许独立的成功终帧。显式 error、嵌套失败和失败码继续优先。合法成功码加正常 stop 应进入完整性检查。缺少明确状态的纯消息帧单独按协议处理。保留已收到音频和空音频两组对照。
+
+### S1 · 异步 EPIPE 仍可能导致未处理事件
+
+[speech/synthesize.ts:1165](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/speech/synthesize.ts#L1165) 的写回调收到错误后调用 fail，1144 立即移除 error 监听。Node Writable 可以先执行回调再发 error。[output/speech-synthesize-output.test.ts:309](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/tests/output/speech-synthesize-output.test.ts#L309) 的替身反过来先 emit 再调用回调，因此该测试通过也不能证明真实管道安全。
+
+**复现与修复**　将 writeStdoutBytes 的输出目标换为 Node Writable，_write 用 setImmediate 调用带 EPIPE 的回调，不手工 emit。隔离进程出现 Unhandled 'error' event，退出 1。此实验未装上层全局监听。建议按整段写入管理 error、close 和未完成回调，在回调失败或中断后保留监听直到对应错误或关闭结算，统一处理一次并停止上游。不要关闭共享 stdout。补真实 Writable 子进程测试，断言无未捕获堆栈且能返回受控错误。
+
+### S2–S4 · 仍需补齐的分支
+
+- **S2（P2）**　[shared/task-artifacts.ts:55](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/shared/task-artifacts.ts#L55) 对无法解析后缀的 results 地址返回 true。片段中 image_url 和 results 第一项同为无后缀 cover，另一项为 a.mp4，视频列表仍包含两项。优先使用明确来源排除已知封面和译文，保留专用视频字段的无后缀支持。对未知通用地址按媒体元数据或响应类型确认，避免一律接收或全部丢弃。
+- **S3（P2）**　[voice/preview.ts:193](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/speech/voice/preview.ts#L193) 只输出已有 hint。[shared/save-artifacts.ts:134](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/shared/save-artifacts.ts#L134) 的默认 URL 恢复仅有 kind，HTTP 失败也可没有 hint。建议用 recovery.kind 生成不含签名地址的下一步，例如提示从 JSON 结果取地址后执行 task download --url。测试应断言原因、恢复动作及没有 saved，现有 [e2e/delivery-review.e2e.test.ts:1643](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/tests/e2e/delivery-review.e2e.test.ts#L1643) 只验证了部分字段。
+- **S4（P3）**　[e2e/delivery-review.e2e.test.ts:661](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/tests/e2e/delivery-review.e2e.test.ts#L661) 等待第二个上传进入后才释放第一个失败，697 的两秒期限在 run 完成后才生效。若第二请求未发出，前面的等待不受这两秒保护。应对 secondReady 和命令完成分别设限，超时清理未完成响应，保留 response.close 且未 writableFinished 的判断。
+
+### 43 项逐条复核
+
+编号链接回上次复审，对应源码链接固定在新提交。部分解决项为 1、5、10、21、24、30、31、33、39。
+
+| 原编号 | 判定 | 当前源码 | 证据与保留条件 |
+|---|---|---|---|
+| [1](#r1) | 部分 | [utils/download.ts:917](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/runtime/src/utils/download.ts#L917) | 临时目录首次检查已拒绝非目录和链接，1363 打开前复核。仍按路径操作，未提供句柄级保证。若仅支持可信父目录，需明确边界。 |
+| [2](#r2) | 通过 | [utils/download.ts:1379](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/runtime/src/utils/download.ts#L1379) | 两次 fstat 都失败时关闭描述符，不再按路径认领。测试明确允许留下无法确认归属的临时项。 |
+| [3](#r3) | 通过 | [utils/download.ts:390](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/runtime/src/utils/download.ts#L390) | 对常规新目录记录并复核 dev/ino，重试复用 ancestor。重复段名引起的新误拒见 R2。 |
+| [4](#r4) | 通过 | [shared/dashscope-task.ts:49](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/shared/dashscope-task.ts#L49) | 提交兑现前已检查 ID。仍返回整个响应并重复取值，但缺 output 不再进入成功集合。图片生成和编辑的三种模式见 image-output.test.ts:853。 |
+| [5](#r5) | 部分 | [shared/task-artifacts.ts:55](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/shared/task-artifacts.ts#L55) | 已剔除 jpg、pdf 等有明确后缀的非视频。无后缀的通用结果仍无条件通过，含明确与 image_url 同址的封面，见 S2。 |
+| [6](#r6) | 通过 | [speech/synthesize.ts:1395](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/speech/synthesize.ts#L1395) | 独立请求控制器跟随预算，交付失败时主动中止。锁定读取加写失败的片段验证见下文。 |
+| [7](#r7) | 通过 | [speech/synthesize.ts:1336](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/speech/synthesize.ts#L1336) | stop 回调只填业务结果和恢复信息，原过程 info 已删除。必要的失败恢复提示仍可能带 URL。 |
+| [8](#r8) | 通过 | [speech/synthesize.ts:1227](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/speech/synthesize.ts#L1227) | error 事件、嵌套错误和失败码先于音频及 stop 处理，保留服务端元数据。新增消息判断过宽见 R5。 |
+| [9](#r9) | 通过 | [speech/synthesize.ts:1237](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/speech/synthesize.ts#L1237) | 无 stop 的 DONE 立即报未完成，不再等待连接关闭。正常 stop 仍直接返回。 |
+| [10](#r10) | 部分 | [speech/synthesize.ts:1165](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/speech/synthesize.ts#L1165) | 已等待回调和 drain，但回调失败会过早拆除错误监听，真实 Writable 仍可能异常退出，见 S1。 |
+| [11](#r11) | 通过 | [client/mcp-sdk.ts:450](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/core/src/client/mcp-sdk.ts#L450) | 信号经 aigc-mcp、Client、fallback 到达 fetch 和握手竞争，取消后关闭 transport 并清理计时器。未实测远端连接。 |
+| [12](#r12) | 通过 | [shared/dashscope-task.ts:120](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/shared/dashscope-task.ts#L120) | 独立 AUTH、QUOTA 不再仅因信号已中断而被重写。仍将同一时刻的裸 TimeoutError 当中断，建议单测并区分来源。 |
+| [13](#r13) | 通过 | [omni/chat.ts:188](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/omni/chat.ts#L188) | 复用传输分类并回填原 API 信息。带 ECONNRESET 的 terminated 可归 NETWORK。此处直接调用分类器，不经过 R1 的文件管道。 |
+| [14](#r14) | 通过 | [omni/chat.ts:225](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/omni/chat.ts#L225) | 独立磁盘错误不再因 signal.aborted 自动归为取消。Ctrl-C 仍优先退出，保存错误放入 cause，未保证终端会展示 cause。 |
+| [15](#r15) | 通过 | [omni/translate.ts:479](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/omni/translate.ts#L479) | 业务失败标记可经 cause 链识别，恢复为 none。终态仍可提示查看任务，不再以补下载作为恢复动作。 |
+| [16](#r16) | 通过 | [task/download.ts:532](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/task/download.ts#L532) | 等待和补取共用 taskApiCode、taskRequestId、taskOutputMessage，支持业务 ID 和小写码。 |
+| [17](#r17) | 通过 | [shared/translation.ts:50](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/shared/translation.ts#L50) | 三张映射表均使用自有属性判断并检查字符串类型。 |
+| [18](#r18) | 通过 | [shared/task-artifacts.ts:151](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/shared/task-artifacts.ts#L151) | 查询与下载共用业务失败判定及代表项规则，首现序号不变。失败译文独占组仍占用原序号。 |
+| [19](#r19) | 通过 | [task/download.ts:265](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/task/download.ts#L265) | 独立缓存默认目录错误并生成单项失败。建议补一个图片目录失败、视频成功的双目录用例，现有 e2e:1218 仅一个视频。 |
+| [20](#r20) | 通过 | [task/download.ts:259](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/task/download.ts#L259) | 默认分目录分配共享 taken，可避让批内同名。唯一性与原序号可读性是两件事，后者见第 21 项。 |
+| [21](#r21) | 部分 | [task/download.ts:251](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/task/download.ts#L251) | originalCount 已修复常规 --index 和筛选后的命名。极长 ID 仍会挤掉序号，单独补取时没有批内避让，见 R3。 |
+| [22](#r22) | 通过 | [video/generate.ts:373](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/video/generate.ts#L373) | auto 模式使用专属提示，明确不能通用查询，已有地址时走 --url。REST 保留原提示。 |
+| [23](#r23) | 通过 | [speech/generate.ts:615](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/speech/generate.ts#L615) | 缺地址、保存失败和中断项补入生成请求 ID，delivery.ts:398 重映射时保留已有标识。 |
+| [24](#r24) | 部分 | [image/deliver-shared.ts:156](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/image/deliver-shared.ts#L156) | 单图及语音基础名已统一，长前缀多图的强制路径没有批内去重，见 R3。 |
+| [25](#r25) | 通过 | [shared/delivery.ts:779](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/shared/delivery.ts#L779) | 仅地址与落盘入口均检查非空字符串。该检查不验证 URL 可达性或响应媒体类型。 |
+| [26](#r26) | 通过 | [shared/delivery.ts:368](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/shared/delivery.ts#L368) | 已删除固定探测文件，直接登记目录预检结果。 |
+| [27](#r27) | 通过 | [utils/download.ts:628](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/runtime/src/utils/download.ts#L628) | 根目录和原始父目录段的解析已修正。目录模式新增了末尾点段误拒，见 R4。核心目录工具可能在预检前创建目录。 |
+| [28](#r28) | 通过 | [utils/download.ts:1174](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/runtime/src/utils/download.ts#L1174) | bytes 不再绑定，打开失败主动释放，已返回的来源由外层 finally 兜底。测试覆盖监听数回到基线。 |
+| [29](#r29) | 通过 | [utils/download.ts:667](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/runtime/src/utils/download.ts#L667) | 已有目标身份时首次解析和传输末次复核均转换目标类型变化。首次无预检时仍会报用法错误。 |
+| [30](#r30) | 部分 | [utils/download.ts:1425](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/runtime/src/utils/download.ts#L1425) | 写回调 ETIMEDOUT 已按发布失败处理，但输出流收到的转发错误也被认作写入失败，见 R1。 |
+| [31](#r31) | 部分 | [shared/save-artifacts.ts:222](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/shared/save-artifacts.ts#L222) | 裸 AbortError 到达保存层时会归 download。正文阶段可能更早被包装成 GENERAL/publish，见 R1。 |
+| [32](#r32) | 通过 | [image/translate.ts:501](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/image/translate.ts#L501) | 图片与多模态翻译分别恢复原成功文本字段顺序。另一处见 omni/translate.ts:599，失败不输出 saved。 |
+| [33](#r33) | 部分 | [voice/preview.ts:189](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/speech/voice/preview.ts#L189) | 失败文本已有阶段和原因。仅拼接可选 hint，默认 URL 恢复对象没有 hint，普通 HTTP 失败仍缺下一步，见 S3。 |
+| [34](#r34) | 通过 | [shared/task-artifacts.ts:163](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/shared/task-artifacts.ts#L163) | 视频生成、下载、编辑、参考和专项入口改用每快照一张索引表。单 URL 兼容函数仍会建表，不应放回循环。 |
+| [35](#r35) | 通过 | [image/edit.ts:271](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/image/edit.ts#L271) | 图片编辑和生成的普通预览及 auto 预览均调用纯校验。异步忽略保存标志的约定保持不变。 |
+| [36](#r36) | 通过 | [video/specialized-shared.ts:284](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/video/specialized-shared.ts#L284) | 视频提取与字段顺序移入共享模块，专项入口复用，消除反向依赖和重复去重。 |
+| [37](#r37) | 通过 | [shared/save-artifacts.ts:367](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/src/commands/shared/save-artifacts.ts#L367) | USAGE 摘要优先使用单项实际消息，越界不再固定显示路径冲突。 |
+| [38](#r38) | 通过 | [e2e/delivery-review.e2e.test.ts:351](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/tests/e2e/delivery-review.e2e.test.ts#L351) | 通用任务返回单视频，检查退出 1、目标变化消息和原内容，并增加未替换时的成功对照。 |
+| [39](#r39) | 部分 | [e2e/delivery-review.e2e.test.ts:661](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/tests/e2e/delivery-review.e2e.test.ts#L661) | 改为检查未完成响应关闭，但两秒期限从 run 返回后才开始，第二请求未出现时仍依赖外层超时，见 S4。 |
+| [40](#r40) | 通过 | [tests/download-publish.test.ts:1008](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/runtime/tests/download-publish.test.ts#L1008) | 等待 mock 退避开始后才中断，断言一次 fetch。 |
+| [41](#r41) | 通过 | [output/speech-recognize-output.test.ts:14](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/tests/output/speech-recognize-output.test.ts#L14) | 用受控的发布层 ENOSPC 替代 chmod，不再依赖执行账户。 |
+| [42](#r42) | 通过 | [tests/download-publish.test.ts:1856](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/runtime/tests/download-publish.test.ts#L1856) | 不再枚举 /dev/fd，要求确实打开过且跟踪集合清零。另测首次 fstat 失败后恢复。 |
+| [43](#r43) | 通过 | [output/speech-synthesize-output.test.ts:998](https://github.com/modelstudioai/cli/blob/c4a4caf59059d2922fd812d57623adbab058f4fb/packages/commands/tests/output/speech-synthesize-output.test.ts#L998) | 语音按 dirname、basename 验证，混合目录同样修改，见 task.e2e.test.ts:997–1005。未在 Windows 真机执行。 |
+
+### 本轮验证边界
+
+- 通过 GitHub 读取增量提交、37 份文件差异和新版本文件，另读基线片段与核心目录工具。收尾再次读取 PR，head 未变化。第三方仓库没有写入、评论或 CI 操作。
+- 以 Node.js v22.22.3 的 TypeScript 标准输入模式执行提取的函数。管道实验用真实 pipeline、写往 /dev/null 的 WriteStream 和内存 Response，替代 HTTP、错误基类及外层资源管理。另用旧版与新版的捕获和分类分支对照。没有实际向服务发请求或写入业务文件。
+- SSE 片段验证嵌套失败保留 API 码和请求 ID、DONE 不等 EOF、成功码正常结束以及 R5。另用悬挂的读取和异步 ENOSPC 模拟文件交付，观察到错误仍为 publish，按命令失败路径中止独立控制器后 reader 解锁。未测真实连接释放时延。
+- 未运行完整 CLI 构建、类型检查、项目测试套件、真实 MCP、Windows 或 Bun。表中未列实测的判断来自源码和测试差异。历史章节保留原样，当前合入判断以本节为准。
