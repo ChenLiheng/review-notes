@@ -25,6 +25,7 @@
 | [pr-357-embedding-rerank-review.md](pr-357-embedding-rerank-review.md) | PR 审查：第三方仓库 PR #357（`ba1a0010`）新增 `bl embedding create` 与 `bl rerank`；含文本向量走兼容接口导致缺少 `text_type`/`instruct`/稀疏向量、`--out` 写失败丢失已计费结果、`--out` 时 stdout 仍输出完整向量、2026-03-06 快照版能力表有误等问题的 mock 实测与解决方案，并与本仓库实现计划逐项对照 |
 | [telemetry-uid-lock-review.md](telemetry-uid-lock-review.md) | PR 审查：第三方仓库 PR #314 中 `telemetry-uid` 的 mkdir 锁问题，及无锁、带锁两种落地方案（含完整代码与压测结果） |
 | [pr-411-doctor-review.md](pr-411-doctor-review.md) | PR #411（`9a3f5abd`）的 `bl doctor` 复审。逐项核对 31 条意见，附源码定位、片段实验、TypeScript 修复示例及回归测试方案 |
+| [pr-442-artifact-delivery-review.md](pr-442-artifact-delivery-review.md) | PR #442（`395a6d0b`）产物交付与任务恢复复审。逐项核对 43 条意见，附固定源码链接、片段实验、修复建议与回归验证方案 |
 
 代码基线：第三方仓库 main `cadc301d`（v2.8.4）。状态：讨论稿。
 
