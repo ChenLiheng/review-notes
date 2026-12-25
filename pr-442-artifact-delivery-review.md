@@ -1,5 +1,7 @@
 # PR #442 · 产物交付与任务恢复复审
 
+> **[最新复审 · b811e0ae](#followup-b811e0)**　R1–R4 已修复，仍有无后缀视频漏报、取消后监听残留，以及待确认的语音成功终帧边界。
+
 > **[最新复审 · c4a4caf5](#followup)**　原 43 项中 34 项通过，9 项部分解决。另有 4 个可复现回归与 1 个协议兼容风险，建议暂缓合入。以下先保留原版记录。
 
 - 日期 2026-12-25（上海时间）。对象 [modelstudioai/cli #442](https://github.com/modelstudioai/cli/pull/442)，读取时为 Open，未合并。
@@ -641,3 +643,41 @@ makeOutputDirReadOnly 配合 chmod 依赖实际执行账户与平台权限语义
 - 以 Node.js v22.22.3 的 TypeScript 标准输入模式执行提取的函数。管道实验用真实 pipeline、写往 /dev/null 的 WriteStream 和内存 Response，替代 HTTP、错误基类及外层资源管理。另用旧版与新版的捕获和分类分支对照。没有实际向服务发请求或写入业务文件。
 - SSE 片段验证嵌套失败保留 API 码和请求 ID、DONE 不等 EOF、成功码正常结束以及 R5。另用悬挂的读取和异步 ENOSPC 模拟文件交付，观察到错误仍为 publish，按命令失败路径中止独立控制器后 reader 解锁。未测真实连接释放时延。
 - 未运行完整 CLI 构建、类型检查、项目测试套件、真实 MCP、Windows 或 Bun。表中未列实测的判断来自源码和测试差异。历史章节保留原样，当前合入判断以本节为准。
+
+<a id="followup-b811e0"></a>
+
+## 再次复审 · b811e0ae
+
+- 日期 2026-12-25。PR #442 仍为 Open，head 为 `b811e0aea446cbec2c047a6f07ecc1075f82465c`，基线为 `809fb0fd9d3e4849ec08363607eff80f5291fc45`。相对上次 `c4a4caf5` 新增 1 个提交，涉及 13 个文件。
+- **建议再修两个明确问题后合入。** 混合任务可能漏掉无后缀视频。原始音频写入被取消、写回调不返回时，stdout 监听器会残留。上轮 R5 仍需服务协议确认。
+- 本节更新上一轮 R1–R5、S1–S4。此前 43 项的逐条判断保留。
+
+| 上轮编号 | 判定 | 依据 |
+|---|---|---|
+| R1 正文读错归类 | 已修复 | [utils/download.ts:1431](https://github.com/modelstudioai/cli/blob/b811e0aea446cbec2c047a6f07ecc1075f82465c/packages/runtime/src/utils/download.ts#L1431) 分开记录写回调错误和转发的输出流错误，新增正文重置与 AbortError 测试。 |
+| R2 同名目录误判 | 已修复 | [utils/download.ts:408](https://github.com/modelstudioai/cli/blob/b811e0aea446cbec2c047a6f07ecc1075f82465c/packages/runtime/src/utils/download.ts#L408) 按深度比对目录，新增两层同名及身份替换测试。 |
+| R3 长前缀重复路径 | 已修复 | [shared/delivery.ts:225](https://github.com/modelstudioai/cli/blob/b811e0aea446cbec2c047a6f07ecc1075f82465c/packages/commands/src/commands/shared/delivery.ts#L225) 保留序号和扩展名，[shared/delivery.ts:363](https://github.com/modelstudioai/cli/blob/b811e0aea446cbec2c047a6f07ecc1075f82465c/packages/commands/src/commands/shared/delivery.ts#L363) 拒绝批内重复。新增强制覆盖两张图的测试。 |
+| R4 `--out-dir .` | 已修复 | [utils/download.ts:641](https://github.com/modelstudioai/cli/blob/b811e0aea446cbec2c047a6f07ecc1075f82465c/packages/runtime/src/utils/download.ts#L641) 允许目录末尾点段，新增命令级测试。 |
+| R5 成功终帧含 message | 未解决，待确认协议 | [speech/synthesize.ts:1112](https://github.com/modelstudioai/cli/blob/b811e0aea446cbec2c047a6f07ecc1075f82465c/packages/commands/src/commands/speech/synthesize.ts#L1112) 未变化。成功码、OK 消息、stop 且无音频字段的帧仍会被判失败。 |
+| S1 回调先于 error | 主要路径已修复 | [speech/synthesize.ts:1175](https://github.com/modelstudioai/cli/blob/b811e0aea446cbec2c047a6f07ecc1075f82465c/packages/commands/src/commands/speech/synthesize.ts#L1175) 保留 error/close 监听，新增真实 Writable 子进程测试。取消分支另有 N2。 |
+| S2 无后缀结果筛选 | 部分解决 | 已排除与已知封面同址的结果，但不同地址的无后缀视频也可能被排除，见 N1。 |
+| S3 预览恢复文本 | 已修复 | [voice/preview.ts:28](https://github.com/modelstudioai/cli/blob/b811e0aea446cbec2c047a6f07ecc1075f82465c/packages/commands/src/commands/speech/voice/preview.ts#L28) 按恢复类型补行动提示，测试检查失败原因和签名地址。 |
+| S4 上传测试等待 | 已修复 | 第二请求出现和命令完成分别设置等待上限，失败时销毁未完成响应。 |
+
+### N1 · 混合任务漏掉无后缀视频（P2）
+
+[shared/task-artifacts.ts:54](https://github.com/modelstudioai/cli/blob/b811e0aea446cbec2c047a6f07ecc1075f82465c/packages/commands/src/commands/shared/task-artifacts.ts#L54) 收集所有已知非视频地址。对于 results 中另一个无后缀地址，[shared/task-artifacts.ts:85](https://github.com/modelstudioai/cli/blob/b811e0aea446cbec2c047a6f07ecc1075f82465c/packages/commands/src/commands/shared/task-artifacts.ts#L85) 只有在这个集合为空时才将它算作视频。例如 `image_url=https://x/cover.jpg`，`results=[{url:"https://x/video?id=1"}]`，没有顶层 video_url 时，视频列表为空。这条视频地址与封面不同，仍被排除。代码片段已复现，实际服务是否返回这种组合尚未验证。
+
+**修复建议**　按地址排除已知非视频来源。对其余无后缀地址，利用结果的媒体类型、响应 Content-Type 或具体模型的接口约定判断。新增封面与无后缀视频并存的测试，断言视频得到交付且保留原始序号。
+
+### N2 · 写入取消后监听器残留（P2）
+
+[speech/synthesize.ts:1163](https://github.com/modelstudioai/cli/blob/b811e0aea446cbec2c047a6f07ecc1075f82465c/packages/commands/src/commands/speech/synthesize.ts#L1163) 在 abort 时拒绝 Promise，只移除 drain 监听。error、close 和 signal 的监听要等写回调、error 或 close 才释放。可控 Writable 的写回调一直不返回时，取消后仍有一个 error 和一个 close 监听。共享 stdout 上重复执行可能累积监听。真实终端出现该条件的频率未测。
+
+**修复建议**　让取消路径有明确的监听释放时点，同时处理回调后到达的 error，保留现有 EPIPE 用例。新增无回调 Writable 的重复取消测试，每次结束后监听数应回到基线。
+
+### 其他核对与验证范围
+
+长任务 ID 的后缀由 [task/download.ts:250](https://github.com/modelstudioai/cli/blob/b811e0aea446cbec2c047a6f07ecc1075f82465c/packages/commands/src/commands/task/download.ts#L250) 保留。[shared/delivery.ts:272](https://github.com/modelstudioai/cli/blob/b811e0aea446cbec2c047a6f07ecc1075f82465c/packages/commands/src/commands/shared/delivery.ts#L272) 给自动命名冲突后缀预留字节。目录安全仍依赖路径复核，原第 1 项关于不可信共享父目录的边界未改变。
+
+本次通过 GitHub 只读检查 13 个变更文件的差异、关键源码和测试，并用 Node.js 片段验证 N1 与 N2。没有运行第三方项目的完整测试、真实模型或 MCP 请求。工作区另有 `pr-411-doctor-review.md` 的未提交修改，本次未改动该文件。
