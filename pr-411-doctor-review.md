@@ -1,6 +1,6 @@
 # PR #411 · bl doctor 复审与修复方案
 
-> **最新复核** 2026-12-25 · [第五轮 483dc478](#review-483dc478) · 上一轮 29 项未全部修复，新一轮 30 项逐项核对。历史记录见[第四轮](#review-5b4603da)及下方记录。
+> **最新复核** 2026-12-25 · [第六轮 70f23194](#review-70f23194) · 主要问题已修复，仍有 8 项待处理。历史记录见[第五轮](#review-483dc478)及下方记录。
 
 - 日期 2026-12-25（上海时间）。对象 [modelstudioai/cli #411](https://github.com/modelstudioai/cli/pull/411)，状态 Open，未合并。
 - 审查版本 `feat/doctor@9a3f5abd6e8b9b8346978f151232f9827fca579a`，GitHub 返回的目标分支基线 `main@0a2a6dff8f17afd00106ff60ab626567e85f3091`。按 head 核验现象，不把所有问题都归因于此次新增。原评审未给 SHA，行号以表中固定链接为准。
@@ -1351,3 +1351,79 @@ Windows 和 Linux 分支使用内存文件系统模拟，未在原生 Windows �
 ### 验证边界
 
 本轮只读核对 GitHub 固定提交的源码与测试，未运行 CLI 仓库测试或真实服务请求。对安全与超时项给出可达代码路径和反例输入，实际影响取决于用户终端、配置、异常响应与文件系统。此文档只在 review-notes 仓库修改，未向 CLI PR 评论或提交。
+
+<a id="review-70f23194"></a>
+
+## 第六轮复核：当前剩余问题与详细修复方案
+
+审查版本为 `70f23194054822cc4623e2c3e2f25acb340df046`。本节只保留本轮仍能从代码路径推出的问题。上一轮已经修复的配置恢复标识、业务响应解包、站点判断、空字符串筛选、限额矛盾总数、近期用量计数、套餐比例、PATH 未解析计数和平台测试问题不再重复。
+
+### R1 · 只读模式仍注入控制台账号归属来源（P1）
+
+位置：`packages/runtime/src/middleware.ts` 的 `consoleDependencies()`。
+
+`readOnlyCredentials` 已阻止换票和 OpenAPI 账号来源注入，但返回对象仍无条件包含 `consoleAccountSources: control`。控制台请求链如果使用这个来源查询账号并缓存 UID，doctor 在线命令仍可能产生额外请求或配置写入。
+
+修复时让只读模式完全不传入账号归属来源。普通业务命令继续保留该字段。验收要用没有缓存账号归属的配置运行两个 doctor 在线命令，断言不调用身份回填接口、不调用配置写入函数，配置文件保持不变。
+
+### R2 · 成功 HTTP 状态下的未登录业务码覆盖不完整（P2）
+
+位置：`packages/commands/src/commands/doctor/probe.ts` 的 `AUTH_API_CODES`。
+
+当前已识别常见的 `tokenexpired` 和 `expiredtoken`，但服务端使用其他会话失效业务码时仍会落入普通 `server` 分支。
+
+修复时集中维护实际服务端错误码，让业务码判断早于普通 HTTP 状态判断。不要根据自由文本模糊匹配。为每个未登录业务码增加 HTTP 200 测试，确认结果进入 `auth`。权限拒绝码仍进入 `permission`。
+
+### R3 · 临时凭证复查缺少重新提供提示（P2）
+
+位置：`packages/commands/src/commands/doctor/emit.ts` 和 `doctor/auth.ts`。
+
+复查命令已经保留 `--base-url`，但临时 AccessKey、Secret 和 Security Token 不能写入命令。凭证没有保存到配置文件时，直接复制命令会改用另一套凭证。
+
+修复时在结构化字段记录非敏感状态，例如 `credential_source: "temporary"` 和 `requires_reentry: true`，同时在文本提示中明确要求重新提供本次临时凭证。凭证内容、用户信息和查询参数不能进入报告。
+
+### R4 · 控制台缓存异常消息仍可能原样进入报告（P2）
+
+位置：`packages/commands/src/commands/doctor/auth.ts` 的 `cacheUnreadable` 分支。
+
+`peekConsoleCredential()` 返回的异常消息直接拼入 `evidence`，底层错误可能包含配置路径、URL 或临时凭证片段。
+
+修复时统一使用 `errorText(error, secrets)` 或 `redactSecrets(message, secrets)`，并限制错误文本长度。测试覆盖路径令牌、查询参数、AccessKey 和 Security Token 出现在异常消息中的情况。
+
+### R5 · PATH 超时提前返回，但没有取消底层文件操作（P2）
+
+位置：`packages/commands/src/commands/doctor/path-scan.ts` 的 `withinDeadline()`。
+
+当前实现让扫描逻辑按时返回，但底层 `readdir`、`stat`、`readFile` 和 `realpath` 仍可能继续运行。在网络挂载或异常文件系统上，子进程会继续消耗资源。
+
+修复时让每个目录任务接收 `AbortSignal`，超时或父进程取消时触发 abort。底层 API 不支持信号时，把单目录扫描放在独立 worker 中，超时后终止 worker。验收覆盖永不返回的 `readdir`、启动器读取和父进程提前取消。
+
+### R6 · Windows 启动器大小检查存在竞态（P2）
+
+位置：`packages/commands/src/commands/doctor/path-scan.ts` 的 `windowsLauncherTarget()`。
+
+当前流程先 `stat` 判断大小，再调用 `readFile`。文件可能在两步之间增长，导致读取超过 `LAUNCHER_SCRIPT_LIMIT` 的内容。
+
+修复时通过文件句柄限制最大读取字节数，而不是依赖前一次 `stat`。读取超限、失败或解析失败都返回未知目标，不能回退到启动器自身路径。
+
+### R7 · 零额度且有效期未知时统计口径不一致（P2）
+
+位置：`packages/commands/src/commands/doctor/account.ts` 的 `active`、`exhausted` 和 `unhealthy` 计算。
+
+余量为零会触发告警，但 `exhausted` 只从有效期已知且未过期的 `active` 记录计算，报告可能同时显示告警和 `exhausted: 0`。
+
+修复时先为每条记录生成统一状态 `active`、`exhausted`、`expired` 或 `unknown`，再从状态数组派生告警和所有结构化计数。有效期未知的零额度可以计入 `exhausted`，但同时保留 `expiry_unknown: true`。
+
+### R8 · `hasCredential("console")` 混淆可换票能力和已有会话（P3）
+
+位置：`packages/core/src/client/client.ts` 的 `hasCredential()`。
+
+当前实现会因为存在 `resolveConsoleOpenApiCredential` 回调而返回 `true`。回调表示可以换票，不表示当前持有缓存控制台会话。
+
+修复时拆分 `hasCachedConsoleSession()` 和 `canExchangeConsoleCredential()`。doctor 使用前者，普通业务命令按实际需求使用后者。增加静态凭证、缓存 OAuth 会话、只有换票回调和两者都没有的测试。
+
+## 修复顺序与验收
+
+先处理 R1 和 R4，确保诊断不写配置且不泄露异常信息。随后处理 R5 和 R6，验证扫描超时真正释放资源。再处理 R7，固定零额度、未知有效期和过期额度的统计口径。最后补齐 R2、R3 和 R8 的错误码、临时凭证和凭证能力契约测试。
+
+验收至少包括 doctor 相关单测、OpenAPI 客户端单测、路径扫描单测和隔离 HOME 的 E2E。Windows 命令格式和 PATH 扫描测试需要在 Windows runner 上单独执行。
