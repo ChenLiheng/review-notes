@@ -1427,3 +1427,242 @@ Windows 和 Linux 分支使用内存文件系统模拟，未在原生 Windows �
 先处理 R1 和 R4，确保诊断不写配置且不泄露异常信息。随后处理 R5 和 R6，验证扫描超时真正释放资源。再处理 R7，固定零额度、未知有效期和过期额度的统计口径。最后补齐 R2、R3 和 R8 的错误码、临时凭证和凭证能力契约测试。
 
 验收至少包括 doctor 相关单测、OpenAPI 客户端单测、路径扫描单测和隔离 HOME 的 E2E。Windows 命令格式和 PATH 扫描测试需要在 Windows runner 上单独执行。
+
+## 可直接参考的代码骨架
+
+以下代码按当前 head 的函数和字段组织。接入时保留项目现有类型和本地化实现。
+
+### R1 只读模式禁用账号归属来源
+
+在 middleware 的 consoleDependencies 返回对象中使用条件字段：
+
+    const accountSources = options.readOnly
+      ? {}
+      : { consoleAccountSources: control };
+
+    return {
+      settings: consoleSettings,
+      consoleRecoveryHint: controlRecoveryHint(control),
+      consoleCred,
+      openApiProvider: provider,
+      ...accountSources,
+      ...(options.readOnly
+        ? { consoleReadOnly: true }
+        : {
+            resolveConsoleOpenApiCredential: () =>
+              provider.getCredential("console"),
+          }),
+    };
+
+OpenAPI 账号来源也应沿用同一规则：
+
+    ...(signingProvider
+      ? {
+          openApiProvider: signingProvider,
+          ...(readOnlySigning
+            ? {}
+            : { openApiAccountSources: controlSources }),
+        }
+      : {}),
+
+### R2 扩展会话失效错误码
+
+在 probe.ts 集中维护业务错误码，先判断业务码再判断 HTTP 状态：
+
+    const AUTH_API_CODES = new Set([
+      "invalidapikey",
+      "invalid_api_key",
+      "nosuchkey",
+      "invalidauthentication",
+      "signaturedoesnotmatch",
+      "authenticationfail",
+      "tokenexpired",
+      "expiredtoken",
+      "sessionexpired",
+      "invalidsession",
+      "notloggedin",
+      "loginrequired",
+    ]);
+
+    const apiCode =
+      typeof error.api?.apiCode === "string"
+        ? error.api.apiCode.trim().toLowerCase()
+        : "";
+
+    if (AUTH_API_CODES.has(apiCode)) return "auth";
+    if (PERMISSION_API_CODES.has(apiCode)) return "permission";
+    if (error.api?.httpStatus === 401) return "auth";
+    if (error.api?.httpStatus === 403) return "permission";
+
+### R3 标记临时凭证需要重新提供
+
+只保存来源状态，不保存凭证值：
+
+    const temporary =
+      Boolean(flags.accessKeyId || flags.accessKeySecret ||
+        flags.securityToken) &&
+      !Boolean(
+        sources.file.access_key_id ||
+        sources.file.access_key_secret,
+      );
+
+    const replay = {
+      credential_source: temporary ? "temporary" : "profile",
+      requires_reentry: temporary,
+    };
+
+    const suggestion = temporary
+      ? localize({
+          "en-US":
+            "Re-enter the same temporary credentials before rerunning.",
+          "zh-CN":
+            "重新运行前，请再次提供本次使用的临时凭证。",
+        })
+      : existingSuggestion;
+
+### R4 统一清洗缓存异常
+
+缓存探针应保留原始错误对象，在报告层统一清洗：
+
+    if (peek.state === "indeterminate") {
+      const message = errorText(peek.error, secrets).slice(0, 500);
+      return {
+        ...base,
+        status: DoctorStatus.Unknown,
+        reason: DoctorReason.Inconclusive,
+        evidence: [message],
+        suggestionRisk: "read",
+      };
+    }
+
+如果只能得到字符串：
+
+    const message = redactSecrets(
+      String(cacheMessage),
+      secrets,
+    ).slice(0, 500);
+
+### R5 让目录扫描真正可取消
+
+用 AbortSignal 包住每个目录的操作：
+
+    async function withDirectoryDeadline<T>(
+      deadline: number,
+      operation: (signal: AbortSignal) => Promise<T>,
+    ): Promise<T> {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new ScanDeadlineExceeded();
+      const controller = new AbortController();
+      const timer = setTimeout(
+        () => controller.abort(),
+        remaining,
+      );
+      try {
+        return await operation(controller.signal);
+      } catch (error) {
+        if (controller.signal.aborted) {
+          throw new ScanDeadlineExceeded();
+        }
+        throw error;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+调用时把 signal 传给 readdir、读取和解析函数。底层 API 不支持取消时，把单目录扫描放到独立 worker，超时后终止 worker。仅使用 Promise.race 不能停止底层 I/O。
+
+### R6 限制启动器读取长度
+
+使用文件句柄最多读取上限加一个字节：
+
+    import { open } from "node:fs/promises";
+
+    async function readLauncherPrefix(path: string) {
+      const handle = await open(path, "r");
+      try {
+        const buffer = Buffer.alloc(
+          LAUNCHER_SCRIPT_LIMIT + 1,
+        );
+        const result = await handle.read(
+          buffer,
+          0,
+          buffer.length,
+          0,
+        );
+        if (result.bytesRead > LAUNCHER_SCRIPT_LIMIT) {
+          return undefined;
+        }
+        return buffer
+          .subarray(0, result.bytesRead)
+          .toString("utf8");
+      } finally {
+        await handle.close();
+      }
+    }
+
+超限、无法读取或无法解析时返回未知目标，不回退到启动器自身路径。
+
+### R7 统一额度状态
+
+先生成状态，再计算所有计数：
+
+    type QuotaState =
+      | "active"
+      | "exhausted"
+      | "expired"
+      | "unknown";
+
+    function quotaState(quota: Quota, now: number) {
+      const amountValid =
+        Number.isFinite(quota.quotaTotal) &&
+        quota.quotaTotal >= 0 &&
+        Number.isFinite(quota.quotaInitTotal) &&
+        quota.quotaInitTotal > 0;
+      if (!amountValid) {
+        return { state: "unknown", expiryUnknown: true };
+      }
+      const expiryKnown =
+        typeof quota.quotaValidityPeriod === "number" &&
+        Number.isFinite(quota.quotaValidityPeriod) &&
+        quota.quotaValidityPeriod > 0;
+      if (!expiryKnown) {
+        return {
+          state: quota.quotaTotal === 0
+            ? "exhausted"
+            : "unknown",
+          expiryUnknown: true,
+        };
+      }
+      if (quota.quotaValidityPeriod <= now) {
+        return { state: "expired", expiryUnknown: false };
+      }
+      return {
+        state: quota.quotaTotal === 0
+          ? "exhausted"
+          : "active",
+        expiryUnknown: false,
+      };
+    }
+
+结构化结果同时保留 unknown 数量和 expiry_unknown 标记。
+
+### R8 拆分控制台会话和换票能力
+
+在 Client 中拆分两个语义：
+
+    // 仅新增这两个语义明确的方法；hasCredential 的 apiKey/openapi
+    // 分支继续复用现有实现，不要用一个“可换票”回调替代缓存会话判断。
+    hasCachedConsoleSession(): boolean {
+      return Boolean(this.deps.consoleCred?.token?.trim());
+    }
+
+    canExchangeConsoleCredential(): boolean {
+      return Boolean(this.deps.resolveConsoleOpenApiCredential);
+    }
+
+    // doctor 需要的是“现在是否有会话”：
+    const hasConsoleSession = client.hasCachedConsoleSession();
+    // 需要发起换票的业务命令才使用这个判断：
+    const canExchange = client.canExchangeConsoleCredential();
+
+doctor 报告使用 hasCachedConsoleSession，普通业务命令判断换票能力时使用 canExchangeConsoleCredential。现有 hasCredential 的其他鉴权域分支保持不变；如果调用方需要同时表达两种状态，结构化字段应分别命名为 `has_cached_console_session` 和 `can_exchange_console_credential`。
