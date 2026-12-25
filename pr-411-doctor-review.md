@@ -1,0 +1,803 @@
+# PR #411 · bl doctor 复审与修复方案
+
+- 日期 2026-12-25（上海时间）。对象 [modelstudioai/cli #411](https://github.com/modelstudioai/cli/pull/411)，状态 Open，未合并。
+- 审查版本 `feat/doctor@9a3f5abd6e8b9b8346978f151232f9827fca579a`，GitHub 返回的目标分支基线 `main@0a2a6dff8f17afd00106ff60ab626567e85f3091`。按 head 核验现象，不把所有问题都归因于此次新增。原评审未给 SHA，行号以表中固定链接为准。
+- 范围为用户列出的 31 项。只读查看 GitHub 文件，在内存中做局部实验。未修改 CLI、提交评审、触发 CI 或调用真实业务服务。
+
+## 结论
+
+**27 项成立，3 项部分成立，1 项在当前版本不成立。** “成立”表示对应输入能由现有逻辑推出问题，含平台、权限或返回形状等触发条件。表中等级沿用原评审。建议先解决 1–3 的报告可靠性与脱敏问题，以及 4–5 的可移植性，再合入。4–5 是测试风险，未证明发布的程序在这些机器上无法运行。6 不应阻塞合并。3 的缺口集中在临时 ID、附加字段和截断路径，普通消息已有部分保护。
+
+第二批建议一起改 7–13、23–26，防止脚本误读查询范围，再统一 14–17 的状态逻辑。18–22 要保留离线、隔离和无写入约束，其中 19 涉及打包和进程管理，宜独立验收。保留只读鉴权、按宿主过滤及问诊导出测试。本文未独立验收整条问诊链。
+
+| 编号 | 原级别 | 判定 | 问题 | head 位置 | 建议 |
+|---|---|---|---|---|---|
+| [1](#r1) | P1 | 成立 | 数字错误码二次异常 | [probe:159](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/src/commands/doctor/probe.ts#L159) | 先收窄类型，再隔离单项 |
+| [2](#r2) | P1 | 成立 | 终端外部文本跨行 | [render:185](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/src/commands/doctor/render.ts#L185) | 在布局前转义 |
+| [3](#r3) | P1 | 部分成立 | 缓存签名字段遮盖不全 | [account:1115](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/src/commands/doctor/account.ts#L1115) | 按本次签名值处理所有错误字段 |
+| [4](#r4) | P1 | 成立 | 架构反例可能命中 | [doctor-probe.test:753](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/tests/doctor-probe.test.ts#L753) | 对实际架构集合取补集 |
+| [5](#r5) | P1 | 成立 | 模拟 Windows 遇大小写敏感卷 | [doctor-probe.test:946](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/tests/doctor-probe.test.ts#L946) | 分离扩展名顺序与原生行为 |
+| [6](#r6) | P1 | 不成立 | 凭证夹具不一致 | [doctor-report-hygiene.test:101](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/tests/doctor-report-hygiene.test.ts#L101) | 保留现有断言 |
+| [7](#r7) | P2 | 成立 | OAuth 空缓存挡住模型 Key | [account-model:67](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/src/commands/doctor/account-model.ts#L67) | 只读确认后选路 |
+| [8](#r8) | P2 | 成立 | 短页丢失总数 | [account:393](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/src/commands/doctor/account.ts#L393) | 保留有效总数，注明单位 |
+| [9](#r9) | P2 | 成立 | 目录外记录进入统计 | [account:399](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/src/commands/doctor/account.ts#L399) | 空集早退，限制成员 |
+| [10](#r10) | P2 | 成立 | 样本外缺有效期仍通过 | [account:411](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/src/commands/doctor/account.ts#L411) | 全量核验，样本只用于展示与开关 |
+| [11](#r11) | P2 | 成立 | 指定模型时间窗及范围失真 | [account:1260](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/src/commands/doctor/account.ts#L1260) | 共享五分钟窗口 |
+| [12](#r12) | P2 | 成立 | 签名查询归因错误 | [account:125](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/src/commands/doctor/account.ts#L125) | 按实际读取通道标注 |
+| [13](#r13) | P2 | 成立 | 账号限额残留空间 | [account-model:118](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/src/commands/doctor/account-model.ts#L118) | 先归一化再去重 |
+| [14](#r14) | P2 | 成立 | 未知审计前置写成否 | [account:968](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/src/commands/doctor/account.ts#L968) | 用同一三态派生 |
+| [15](#r15) | P2 | 成立 | 开通状态未知仍提示开启 | [account-display:247](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/src/commands/doctor/account-display.ts#L247) | 先确认开通状态 |
+| [16](#r16) | P2 | 成立 | 监控授权丢失未知态 | [delivery-status:30](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/src/commands/monitor/delivery-status.ts#L30) | 从读取层保留 null |
+| [17](#r17) | P2 | 成立 | 日志推理建议越过前置 | [status:131](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/src/commands/log/status.ts#L131) | 按依赖顺序给唯一建议 |
+| [18](#r18) | P2 | 成立 | 生产文件错配提前退出 | [create-cli:598](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/runtime/src/create-cli.ts#L598) | 限定体检双向恢复 |
+| [19](#r19) | P2 | 成立 | PATH 时限不覆盖整个扫描 | [checks:146](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/src/commands/doctor/checks.ts#L146) | 隔离文件操作并设置总时限 |
+| [20](#r20) | P2 | 成立 | 任一执行位被当作可执行 | [checks:168](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/src/commands/doctor/checks.ts#L168) | 按身份检查 X_OK |
+| [21](#r21) | P2 | 成立 | 不可读目录显示未安装 | [hosts:268](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/src/commands/doctor/hosts.ts#L268) | 优先显示访问失败 |
+| [22](#r22) | P2 | 成立 | 复查命令参数错误 | [emit:23](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/src/commands/doctor/emit.ts#L23) | 按入口筛选并保留预演 |
+| [23](#r23) | P2 | 成立 | 预发工作空间目录误路由 | [model-endpoints:130](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/core/src/config/model-endpoints.ts#L130) | 复用工作空间匹配 |
+| [24](#r24) | P2 | 成立 | 国内预发严格解析遗漏 | [utils:90](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/src/commands/token-plan/utils.ts#L90) | 显式匹配常量 |
+| [25](#r25) | P2 | 部分成立 | 离线会话状态含义混淆 | [local-context:61](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/src/commands/doctor/local-context.ts#L61) | 区分持有和可获取 |
+| [26](#r26) | P3 | 成立 | 双语标题混排 | [account:433](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/src/commands/doctor/account.ts#L433) | 逐语言拼接 |
+| [27](#r27) | P3 | 成立 | 技能建议丢译文 | [checks:1133](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/src/commands/doctor/checks.ts#L1133) | 保留双语对象 |
+| [28](#r28) | P3 | 成立 | 联网无结论仍报本机无问题 | [render:429](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/src/commands/doctor/render.ts#L429) | 结合模式与完成度 |
+| [29](#r29) | P3 | 成立 | 注册清单重复读取 | [agent-config:833](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/src/commands/mcp/agent-config.ts#L833) | 复用已过滤记录 |
+| [30](#r30) | P3 | 部分成立 | 联网测试环境隔离遗漏 | [doctor.e2e.test:667](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/tests/e2e/doctor.e2e.test.ts#L667) | 统一环境和传输替身 |
+| [31](#r31) | P3 | 成立 | 二进制夹具目录未清理 | [doctor-probe.test:555](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/tests/doctor-probe.test.ts#L555) | 登记后逐例清理 |
+
+## 核验方法与证据边界
+
+按入口、数据读取、判断、报告转换、终端渲染追踪。下文未标包名时，文件相对 `packages/commands/src/commands/doctor/`，其他命令相对其父目录，测试相对 `packages/commands/tests/`，core 和 runtime 相对各自的 src。编号与原文一一对应。
+
+本机 Node 22.22.3、arm64。把固定 SHA 的下列函数或表达式经标准输入交给 `node --experimental-strip-types --input-type=module-typescript`，替换外部依赖或注入固定对象。以下为**原逻辑片段实测**，不代表命令端到端运行。没有执行仓库测试、类型检查、真实挂载阻塞、Windows 或 Intel 原生测试。其余为源码推演。各节“验收”是待加入的测试。代码为局部替换或标明需接线的设计示例，未在 CLI 中应用或编译。
+
+| 项 | 实验输入 | 实际结果 |
+|---|---|---|
+| 1、2 | `apiCode=123`；清洗 `A\rB\nC` | TypeError；输出 `A\nB\nC`，仍为三行 |
+| 4 | `binaryArchVerdict(["x64"],"x64")`，双架构传 arm64 | 两次均 matched，与用例所需 mismatch 相反 |
+| 8–10 | 首页 a、b，总数 80；给过滤与统计片段注入 a、b、c、d、outside 五条 VALID 记录，余量递增，d 缺到期值 | catalog=2、sampled=false、保留 5 条、active=5、样本 a/b/c。这里直接注入解包后的数组，未执行开关请求 |
+| 13 | 相同账号限额分别按 a/b、b/a 返回 | 唯一行的 workspace 分别为 a、b |
+| 15、25 | 已授权、Ready、开通未知、开关关；离线只有 openapi | 提示打开投递；console=resolved |
+| 23、24 | 普通 Key 的 `ws.cn-beijing.pre-maas.aliyuncs.com`；国内预发 ModelStudio 主机 | 选公共目录；严格解析返回 undefined（另用源码 REGIONS 复测，国内预发仍为 undefined，国际预发映射到新加坡） |
+
+**示例自检。** 对文中的 31 个 TypeScript 代码块补齐函数体或对象上下文后进行了语法解析。另在内存中对第 1、2、5、7、8、15、17 项的局部计算执行 8 条断言，均通过，覆盖数字码、换行、候选顺序、两种凭证选择、短页总数、未知开通和拒绝授权。依赖用简化对象代替，不覆盖仓库类型、请求和文件系统集成。
+
+## 逐项修复与验收
+
+<a id="r1"></a>
+### 1. 数字错误码二次异常 · 成立
+
+`core/client/client.ts:614–626` 把解包的 Code/code 直接写进 BailianError.api。JSON 类型断言不校验运行时值。模拟 HTTP 400、`{success:false,code:123}`，`fieldResult` 捕获后在 `queryVerdict → classifyProbeError` 内又对数字调用 trim。`account.ts:1270–1288` 的 Promise.all 会拒绝，其他请求即使完成也到不了组装报告。`probeOnce` 的 catch 同样调用它。`core/errors/openapi.ts` 的时间戳判断已做类型检查。
+
+```ts
+// probe.ts，替换 apiCode 初始化，保留后面的时间戳、401、403 判定顺序
+const rawCode: unknown = error.api?.apiCode;
+const apiCode = typeof rawCode === "string" ? rawCode.trim().toLowerCase() : "";
+```
+
+客户端入库时按第 3 项把有限数字转为文本，保留 0。再给 account 的每个 runner 加最后一道保护，替换非 dry-run 分支的 `await run()` 为 `await guarded(id, run)`。正常鉴权、超时和拒绝仍由已有 fieldResult 分类。这层只处理漏出的异常，避免写入未经清洗的对象。
+
+```ts
+async function guarded(id: string, run: () => Promise<DoctorCheckResult>)
+  : Promise<DoctorCheckResult> {
+  try {
+    return await run();
+  } catch {
+    return {
+      id, section: DoctorSection.Account, scope: localize(fieldOf(id).scope),
+      status: DoctorStatus.Unknown, reason: DoctorReason.Inconclusive,
+      ...localizedHeadline(localize, {
+        "en-US": "Could not interpret this check",
+        "zh-CN": "无法解析此项检查结果",
+      }),
+    };
+  }
+}
+```
+
+验收在 doctor-probe.test.ts 注入数字、空值、对象、带空格字符串及时间戳错误，再在 doctor-account-evidence.test.ts 让一个签名请求失败且另一个成功。断言十个 ID 顺序不变、成功项保留、异常项 unknown、无顶层 fail 时退出 0。单独测 401 仍按鉴权规则处理。
+
+<a id="r2"></a>
+### 2. 终端外部文本跨行 · 成立
+
+`probe.ts:225–240` 把远端消息和上下文拼入 evidence。`render.ts:228–244` 的 splitAtoms 只按普通空格与宽字符拆分，短文本里的 LF 可以留在 atom 内。`detailRows:356` 只对 wrapText 返回的元素缩进，元素内部换行没有前缀。headline 的 fitLine 也会原样返回短文本。例：一条消息含 `first\rsecond`，清洗后实际占两行。影响是终端显示可信度，未发现因此改变 JSON 状态或退出码。
+
+```ts
+// 替换 sanitizeTerminalText，并同步更新“保留 LF”的旧注释
+export function sanitizeTerminalText(text: string): string {
+  return text
+    .replace(/\r\n|[\r\n\u2028\u2029]/gu, "\\n")
+    .replace(/\t/gu, "\\t")
+    .replace(CONTROL_CHARS, "?");
+}
+```
+
+仅清洗传给 displayText 的外部字段，布局生成的换行及着色在其后处理。不要对最终整份输出替换。对 headline、evidence、suggestion、子项 detail、复查 hint 分别注入 LF、CR、CRLF、制表符及行分隔符，在宽屏和窄屏断言没有额外未缩进的正文行，CRLF 仅产生一个可见转义，JSON 仍保留已脱敏的原始语义。
+
+<a id="r3"></a>
+### 3. 缓存签名字段遮盖不全 · 部分成立，实际缺口在客户端错误边界
+
+`account.ts:1115–1122` 只看到本地解析结果。`core/auth/openapi-provider.ts:506–534` 可另取缓存 STS。`core/client/client.ts:598–626` 已遮盖普通 message 中的 secret 和 securityToken，但遗漏 accessKeyId，且 apiCode、requestId 原样附加，非 JSON 先截 500 再遮盖也会留下跨界片段。`probe.ts:233–240` 又把元数据写回证据。仅当响应回显相关值才触发，未观察到真实凭证泄露。保留现有 doctor 外层清洗，勿把 STS 传给命令层或存进报告。
+
+```ts
+// 放在 openApiJson 已取得 cred 的分支中，替换原 redact
+const values = [cred.accessKeyId, cred.accessKeySecret, cred.securityToken]
+  .filter((v): v is string => typeof v === "string" && v.length > 0)
+  .sort((a, b) => b.length - a.length);
+const redact = (text: string) =>
+  values.reduce((s, v) => s.replaceAll(v, "[REDACTED]"), text);
+const cleanField = (v: unknown): string | undefined => {
+  if (typeof v === "string") return redact(v);
+  return typeof v === "number" && Number.isFinite(v) ? String(v) : undefined;
+};
+// JSON 失败分支中
+const code = cleanField(data.Code ?? data.code);
+const requestId = cleanField(data.RequestId ?? data.requestId);
+const message = cleanField(data.Message ?? data.errorMessage) ?? redact(res.statusText);
+throw new BailianError((code || res.status) + " - " + message,
+  ExitCode.GENERAL, undefined, { api: {
+    source: "openapi", httpStatus: res.status, apiCode: code, requestId,
+    retryAfterMs: authRetryAfter(res.headers),
+  } });
+```
+
+解析失败分支可直接省略响应正文，仅保留状态、已遮盖的 statusText 和重试信息。若保留正文，改为 `redact(rawText).slice(0, 500)`。传输抛错也需检查是否带请求上下文，保留错误分类所需名称与状态，避免透传原始 headers。精确替换仅覆盖原值，不保证匹配被服务端编码或截断的内容。
+
+验收用三段互异虚构标记模拟缓存签名，分别放入消息、Code、RequestId、跨第 500 字符的非 JSON 响应。检查客户端异常字段、序列化 report、文本及交接内容均无标记，普通 request ID 与时间戳恢复提示仍在。缓存读取次数不因脱敏增加。
+
+<a id="r4"></a>
+### 4. 架构反例可能命中 · 成立，测试问题
+
+生产 `checks.ts:436–455` 已把 x86_64、amd64 映射为 x64。用例却只比较 `machine() === "x64"`。当系统返回 x86_64、可执行文件含 x64，模拟值仍是 x64。通用二进制还可能同时含 x64、arm64。`runIf` 只保证能读头。替换用例开头的选值逻辑，保留 finally 恢复。
+
+```ts
+const arches = executableArchitectures(process.execPath);
+const other = (["x86_64", "aarch64", "i386"] as const)
+  .find(name => binaryArchVerdict(arches, name) === "mismatch");
+test.runIf(other !== undefined)("架构不匹配时双语标题独立", () => {
+  const actualHost = machine();
+  const mismatchedHost = other! as ReturnType<typeof machine>;
+  vi.mocked(machine).mockReturnValue(mismatchedHost);
+  try {
+    const report = checkCompat(BLANK_IDENTITY,
+      { ...BLANK_CONTEXT, installMethod: "binary" }, localizeZh);
+    expect(report.status).toBe(DoctorStatus.Fail);
+    expect(report.headlineI18n?.["en-US"]).toContain("executable carries");
+    expect(report.headlineI18n?.["en-US"]).not.toContain("可执行文件");
+    // 保留原来的宿主名、中文标题和 subcheck 断言
+  } finally {
+    vi.mocked(machine).mockReturnValue(actualHost);
+  }
+});
+```
+
+补无条件表测 `(["x64"],"x86_64") → matched`、`(["arm64"],"amd64") → mismatch`、双架构 + i386 → mismatch。若三种都包含或头不可读，集成用例可跳过，纯判断用例仍执行。不要把未知的 riscv64 当反例，它走 unreadable。
+
+<a id="r5"></a>
+### 5. 模拟 Windows 遇大小写敏感卷 · 成立，取决于卷的大小写语义
+
+`checks.ts:250–276` 先忽略大小写确认列表存在，再拼原始 bin 与扩展名做 stat。因此 `BL.CMD` 在敏感卷通过预筛，访问 `bl.CMD` 却得到 ENOENT。改 process.platform 不会改变磁盘。最小改动让顺序测试使用 `join(root,"bl.CMD")` 和 `join(root,"bl.EXE")`，两者都存在，分别设置 `.CMD;.EXE` 和反序并断言每次只命中第一项。
+
+更稳妥的方案是提取纯函数，在平台无关单测中直接检查候选顺序。保留一个 `test.runIf(process.platform === "win32")` 集成用例覆盖原来的混合大小写，去掉全局 platform 改写。若 Windows 测试目录启用了大小写敏感，单独探测卷能力或使用模拟文件操作。
+
+```ts
+function windowsCandidates(bin: string, entries: string[], extensions: string[]) {
+  const byName = new Map(entries.map(name => [name.toLowerCase(), name]));
+  return [...extensions, ""].flatMap(ext => {
+    const actual = byName.get((bin + ext).toLowerCase());
+    return actual === undefined ? [] : [actual];
+  });
+}
+```
+
+若接入扫描，stat 和结果路径都用实际文件名，失败继续尝试下一候选，命中才 break。POSIX 仍按原规则。只为修测试可采用最小改动，无需改变生产行为。
+
+<a id="r6"></a>
+### 6. 凭证夹具不一致 · 当前 head 不成立
+
+逐对核对 doctor-report-hygiene.test.ts。80→101、125→146 都是 `sk-model`，105→107 是 `prod-token`，153→158 是 `pre-token`。231–241 的遮盖断言也引用输入变量。没有发现所述字面量不一致，无法仅凭转述推断旧补丁为何不同。保留 97–99 和 140–143 的跨域缺失断言。
+
+可选强化：在同一用例分别建立 `modelKey = "fixture-model-a"`、`prodSession = "fixture-prod-b"`、`preSession = "fixture-pre-c"`，断言模型取 a、控制面取 c 且不等于 b。再删除预发 session，断言 console 缺失。不要改成只断言 truthy，也不要为迎合评审批量替换夹具。
+
+<a id="r7"></a>
+### 7. OAuth 空缓存挡住模型 Key · 成立，限于指定模型且有替代 Key
+
+`core/client/client.ts:171–182` 调用 assertAvailable。`core/auth/openapi-provider.ts:453–456` 只判断选中的身份类型，真正的 OAuth 复用还要等 506–534 校验引用、指纹、refreshPending 和超过 30 秒的剩余寿命。`account.ts:1187` 进入 readModelLimits 后再次只看声明。构造有效模型 Key、启用 OAuth、无 STS 的配置，当前会选签名分支，在发送前失败，未尝试 models/limits。
+
+建议在 `core/auth/aliyun-types.ts` 的 provider 上新增只返回状态的 `probeSigningState?()`，在 Client 增加同名只读代理。把 provider 现有的静态解析和缓存校验抽成共用内部读取器，复用于 cachedOnly 的 getCredential 和状态探测，保持 `bindOpenApiConsoleCredentials` 包装后的身份绑定。不要让普通 provider 的 getCredential 参与预检，它可能刷新。只让同一次命令复用检查结果，签名前仍核实身份和时效。
+
+```ts
+type SigningState = "ready" | "absent" | "indeterminate";
+type LimitRoute = "openapi" | "apiKey" | "not_run" | "inconclusive";
+function limitRoute(state: SigningState, key: boolean): LimitRoute {
+  if (state === "ready") return "openapi";
+  if (state === "indeterminate") return "inconclusive";
+  return key ? "apiKey" : "not_run";
+}
+```
+
+- 无 provider 时按 openApiCred 判断。已确认无凭证、无缓存或缓存过期返回 absent。有效静态凭证或合法可复用 STS 返回 ready。读取失败、身份冲突或指纹异常返回 indeterminate。现有 `readStoredSession:382–387` 把异常吞为 undefined，需要在共用读取器中区分缺失和损坏，不能仅捕获所有 missing-aliyun-session。
+- 在 account.model_limits 的 fieldResult 回调内只做一次选择，dry-run 跳过。把选好的 route 传给 readModelLimits，替换第 67 行的重复判断。not_run 与 inconclusive 分别返回 unknown 的对应原因，未指定模型继续走原有 checkModelLimits。签名域返回 403、超时、站点不明或身份变更时，保留该域结果，禁止自动跨域重试。
+- 验收静态、暖缓存、冷启动磁盘命中、过期、空缓存有/无 Key、损坏、拒绝和预演。断言对应请求方法及次数，刷新、换取、写盘均为 0。现有测试假客户端同步补新接口。
+
+<a id="r8"></a>
+### 8. 短页丢失总数 · 成立，目录计数还需区分单位
+
+`account.ts:383–394` 在短页强制使用 models.length。2/80 被报告为 2/2。`core/console/models.ts:78–91` 把缺失 total 转为 0，并把 group.items 展平。不能由短页推出全量，也不能保证 group 数与展开模型数等价。建议在 fetchModelList 增加可选元数据 `reportedTotal?: number`、`grouped?: boolean`，从原字段读取并记录是否展开，不动其他调用者依赖的 total 默认值。若接口确认总数以模型为单位，可直接保留；单位不明时分开存原始总数和已查询模型数。
+
+```ts
+// account.ts，无 target 的分支。countValue 已在本文件定义
+const names = page.models.map(row =>
+  typeof row.model === "string" ? row.model.trim() : "");
+models = [...new Set(names.filter(Boolean))].slice(0, FREE_TIER_CATALOG_QUERY_LIMIT);
+const total = countValue(page.reportedTotal);
+const comparable = page.grouped === false;
+catalogTotal = comparable && total !== undefined && total >= models.length
+  ? total : null;
+sampled = catalogTotal === null || catalogTotal > models.length ||
+  names.length !== models.length;
+```
+
+以上依赖上游 ModelListResult 新增的两个字段。在 fetchModelList 的返回处可这样构造，保留旧调用者的 total 和 models。
+
+```ts
+const rawTotal = responseData.total;
+const numeric = typeof rawTotal === "string" && /^\d+$/.test(rawTotal)
+  ? Number(rawTotal) : rawTotal;
+return {
+  total, models,
+  grouped: groups.some(group => Array.isArray(group.items) && group.items.length > 0),
+  ...(typeof numeric === "number" && Number.isSafeInteger(numeric) && numeric >= 0
+    ? { reportedTotal: numeric } : {}),
+};
+```
+
+把 total 的原始值保存到分支外的变量 reportedTotal（初始值 null），在 doctor 的 structured 中单独保存 `catalog_reported_total: reportedTotal`。明确 0 且空页保留 0，未披露空页为 null。分组单位未知时勿显示模型分母。若只做热修，先删掉 392–393 的短页覆盖，统一用 statedTotal，并补整数校验。
+
+验收短页 2/80、2/2、未披露、20/80、总数小于实读、重复/空名称、分组展平。分别核对 catalog、catalog_queried、sampled 及中英文标题。指定模型的 1 代表请求目标数，避免表述为全站目录总数。
+
+<a id="r9"></a>
+### 9. 目录外记录进入统计 · 成立
+
+`!target || quota.model === target` 在无 target 时恒真。若请求 a、b，返回 a 正常及 z 已耗尽，z 会推高 unhealthy 并可能进入开关查询。目录为空时服务端对空数组的语义也不应靠猜测。替换 396–401，放在第 8 项规范化之后。
+
+```ts
+const requested = new Set(models);
+if (requested.size === 0) {
+  return {
+    status: DoctorStatus.Unknown, reason: DoctorReason.NoData,
+    ...localizedHeadline(localize, {
+      "en-US": "No models available for the quota query",
+      "zh-CN": "没有可查询免费额度的模型",
+    }),
+    structured: { catalog: catalogTotal, catalog_queried: 0, sampled, sample: [] },
+  };
+}
+const result = await ctx.client.console<Record<string, unknown>>(FREE_TIER_API, {
+  queryFreeTierQuotaRequest: { models: [...requested] },
+});
+const quotas = extractQuotas(result).filter(row => requested.has(row.model));
+```
+
+只对返回名称做精确匹配，避免扩大到别名或大小写相近的其他模型。无匹配沿用现有 NoData 分支，建议同时保留查询计数。验收空目录不发两种额度请求；仅目录外记录时不查开关；混入已过期外部模型时统计和开关请求均不变。不要因为同模型有多笔额度就按名称合并额度行。
+
+<a id="r10"></a>
+### 10. 样本外缺有效期仍通过 · 成立，不能只改 active
+
+`usage/shared.ts:184–206` 的同步提取路径只验证模型名，允许未发放记录缺余额。`account.ts:403–414` 将不存在的有效期视为未过期，`461–468、522–530` 又只检前三条。四个有余额的 VALID 行，前三个剩余比例较低且开关均可读，第四个缺有效期，就会出现 active=4 且 pass。将到期和余额检查前移，样本只限制输出及开关读取。
+
+```ts
+// 替换原 expired、active 等判断。保留 measured 的余额过滤
+const expiryKnown = (v: unknown): v is number =>
+  typeof v === "number" && v > 0 && Number.isFinite(new Date(v).getTime());
+const expired = (v: unknown) => expiryKnown(v) && v <= now;
+const active = measured.filter(q => q.quotaStatus === "VALID" &&
+  expiryKnown(q.quotaValidityPeriod) && q.quotaValidityPeriod > now);
+const exhausted = active.filter(q => q.quotaTotal === 0);
+const incompleteRows = quotas.filter(q =>
+  !Number.isFinite(q.quotaTotal) || q.quotaTotal < 0 ||
+  !Number.isFinite(q.quotaInitTotal) || q.quotaInitTotal <= 0 ||
+  !expiryKnown(q.quotaValidityPeriod) ||
+  (q.quotaStatus !== "VALID" && !expired(q.quotaValidityPeriod)));
+// 生成 details 后
+const partial = Boolean(failure) || incompleteRows.length > 0 ||
+  details.some(row => row.auto_stop === null);
+```
+
+保留已证实耗尽/过期优先 warn，再判 partial 或无 active 为 unknown。提议增加 `incomplete_rows` 与 `auto_stop_checked`，开关仅代表已查样本，不扩大为全量开关结论。同步接口确实可能包含未发放项。若协议能明确区分未发放或永久有效，先独立分桶，再对参与统计的记录执行以上保守规则；未确认前不要将 0 当永久有效。无可计量记录仍走 NoData。
+
+验收第四行缺日期、无效日期、恰好到期、异常状态、缺总额、余量 0 且未过期、已过期且余量 0、开关查询失败。固定 now，缺日期不计 active，已确认异常不可被其他未知行覆盖。验证排序打乱后全量指标不变。
+
+<a id="r11"></a>
+### 11. 指定模型时间窗及范围失真 · 成立
+
+`core/doctor/window.ts:30、48` 默认 7 天，`account.ts:1125、1307` 把它交给报告，`account-model.ts:165` 只从 end 回退五分钟。`account.ts:132` 仍写跨模型。`core/doctor/check-report.ts:315–322` 同时填 window 与 declarations.window，因此从输入处统一，避免只改一层。
+
+```ts
+// account.ts，model 已 trim
+const baseWindow = resolveDiagnosticWindow({}, Date.now());
+const queryWindow: ResolvedWindow = model
+  ? { ...baseWindow, start: baseWindow.end - 5 * 60_000 }
+  : baseWindow;
+// telemetry 分发处
+// (surface, _localize, _identity, window) => readModelSamples(surface, model, window)
+```
+
+将 readModelSamples 第三参数换为 `window: ResolvedWindow`，内部 `const { start, end } = window`。给直接调用的测试显式传固定窗口，超时分支 structured 也补 window_start/end。`core/doctor/types.ts:75–82` 约定左闭右开，现有 212 行用 <=，建议同步改为 `point.timestamp >= start && point.timestamp < end`，并更新边界用例。无模型仍调用七天汇总，保留原 window_days。
+
+范围通过第 12 项的公共入口生成。验收冻结时间，比较请求 startTime/endTime、报告两处窗口以及样本字段，差值恰为 300000 或 604800000。单模型用例断言 labelFilters.resourceId，超时、未运行及预演都不再声称跨模型覆盖。
+
+<a id="r12"></a>
+### 12. 签名查询归因错误 · 成立，区分预期范围与真实来源
+
+`account-model.ts:88–102、150` 已区分 ListModelLimits 和 models/limits。错误来自 `ACCOUNT_FIELDS` 的固定“当前 Key”文案。签名身份可以独立于模型 Key。保留原 source，补机器可读鉴权域。可以在 `account.ts:1290` 将原 checks 映射替换为下列代码，统一覆盖跳过、失败和预演。第 1 项兜底也会经过此处。
+
+```ts
+const checks = ACCOUNT_FIELDS.map(({ id }) => {
+  const row = byId.get(id)!;
+  if (!model) return row;
+  if (id === "account.recent_usage") return { ...row, scope: localize({
+    "en-US": "Selected model, last five minutes",
+    "zh-CN": "指定模型最近五分钟采样",
+  }) };
+  if (id !== "account.model_limits") return row;
+  const source = row.structured?.source;
+  const domain = source === "ListModelLimits" ? "openapi"
+    : source === "models/limits" ? "apiKey" : null;
+  const scope = domain === "openapi"
+    ? { "en-US": "Selected model limits for the signing identity",
+        "zh-CN": "签名身份下的指定模型限额" }
+    : domain === "apiKey"
+    ? { "en-US": "Selected model limits visible to this API key",
+        "zh-CN": "当前模型 Key 可见的指定模型限额" }
+    : { "en-US": "Selected model limits", "zh-CN": "指定模型限额" };
+  return { ...row, scope: localize(scope),
+    structured: { ...row.structured, auth_domain: domain } };
+});
+```
+
+注意 `account-model.ts:85` 未确定站点时没有发送请求却填了 source。该分支改成 `{ model, planned_source: "ListModelLimits", limits: [] }` 或明确标记未发送并在映射中排除。失败若需展示尝试路径，用 attempted_source 并与实际取得的证据分开。验收仅签名、仅 Key、两者同在、无凭证、站点未知及预演；未取到数据不能虚构来源。
+
+<a id="r13"></a>
+### 13. 账号限额残留空间 · 成立
+
+`account-model.ts:118–133` 在去重键忽略账号行的 workspace，值里却保留第一条。建议直接在 flatMap 创建值时改为下式。
+
+```ts
+return [{ scope, workspace: scope === "account" ? null : workspaceId, ...spec }];
+```
+
+若需要来源追溯，在归一化前收集 `Map<string, Set<string>>`，以现有 JSON 去重键为键，只收集账号行的非空来源，输出为排序后的 source_workspaces。来源不参与限额归属或去重。默认只输出 null 可减少无关空间信息。原有空间过滤、单位、周期和数值维度必须保留。验收交换 a/b 顺序得到相同账号行及文本；不同周期不合并，空间行只保留目标空间。
+
+<a id="r14"></a>
+### 14. 未知审计前置写成否 · 成立，已有测试固化了矛盾
+
+`account.ts:905–932` 中，授权 true、审计开通 true、实例字段缺失、开关 true 时，auditReady=false、auditStateKnown=false，标题为未核验。968 行只检查授权是否为空。`doctor-account-evidence.test.ts:83–100` 恰好断言了 false/false。最小改动如下，保持既有未知分类。
+
+```ts
+audit_prerequisite_met: auditStateKnown ? auditReady : null,
+audit_prerequisite_verified: auditStateKnown,
+```
+
+将该测试改为 `{ audit_prerequisite_met: null, audit_prerequisite_verified: false }`，保留 unknown/inconclusive 和标题断言。扩展验收已授权且审计关闭 → false/true；已开通、Ready、开关 true → true/true；授权未知 → null/false。现有开关 null 表示从未配置，不能与授权 null 混为一谈。若规定“已明确拒绝即前置不满足”，同时将 `status.slrAuthorized === false` 作为 auditStateKnown 的充分条件，再从同一结果派生标题、结构和建议。
+
+<a id="r15"></a>
+### 15. 开通状态未知仍提示开启 · 成立
+
+`account-display.ts:237–250` 在 openStatus 未给、实例 Ready、开关 false 时进入启用建议。`monitor/delivery-enable.ts:115` 会拒绝无法确认的开通状态。`describeDelivery:304–319` 还可能先因开关关闭而告警。建议先保留可观测的开关事实，按以下函数决定下一步；此函数可供 16、17 共用，放进 shared 层，避免 monitor 反向依赖 doctor。
+
+```ts
+function deliveryStep(auth: boolean | null, service: TelemetryServiceStatus,
+                      enabled: boolean | null) {
+  if (auth === null) return "verify_role";
+  if (!auth) return "authorize";
+  if (service.openStatus === undefined) return "verify_service";
+  if (!service.openStatus) return "activate";
+  if (service.instanceStatus === "NotExist") return "provision";
+  if (service.instanceStatus !== "Ready") return "verify_instance";
+  return enabled === true ? "ready" : "enable_switch";
+}
+```
+
+最小修复是在授权分支后、NotExist 判断前插入 `service.openStatus === undefined`，返回双语“请先核实服务是否已开通”。对 verify 分支只给 status 命令，避免附加“开通只对新请求生效”等暗示。若以整条链路就绪为检查目标，未知前置对应 unknown/inconclusive，另在 structured 保留已知关闭的开关。验收未知开通分别搭配 Ready、NotExist、缺实例和开关三态；均不提示直接打开投递。
+
+<a id="r16"></a>
+### 16. 监控授权丢失未知态 · 成立，需同时修改读取与展示
+
+`monitor/delivery-status.ts:100–116` 使用 `shared/telemetry.ts:332–340` 的布尔读取器，`=== true` 已把缺字段、非布尔值折为 false。相反 `account.ts:997–998` 对同类响应保留 null。仅将 renderStatus 参数改 nullable 无法恢复丢掉的信息。传输直接拒绝时当前 Promise.all 也会拒绝，和成功响应缺字段是两条不同路径。
+
+```ts
+// shared/telemetry.ts。保留原布尔 API 给写操作，另增三态读取
+export async function readSlrState(client: Client, slrType: TelemetrySlrType,
+                                   workspaceId?: string): Promise<boolean | null> {
+  const raw = await client.console(SLR_STATUS_API, {
+    reqDTO: { ...(workspaceId ? { workspaceId } : {}), slrType },
+  });
+  const value = unwrapConsolePrimitive<unknown>(raw);
+  return typeof value === "boolean" ? value : null;
+}
+// getTelemetrySlrAuthorized 原函数体
+// return (await readSlrState(client, slrType, workspaceId)) === true;
+```
+
+monitor status 改调 readSlrState，参数和 JSON 字段为 boolean | null，显示 `null → Unknown`、`false → Not authorized`、`true → Authorized`。将 56 行替换为根据 deliveryStep 决策，仅 activate、provision、enable_switch 可给监控启用命令，因为该命令包含开通和建实例。未知和明确未授权均不能直接建议启用。写命令仍要求明确 true。同步检查 JSON 消费方的 nullable 类型和快照。验证 true、false、缺字段、字符串 "false" 以及网络错误；网络错误保留失败原因，不归为拒绝。
+
+<a id="r17"></a>
+### 17. 日志推理建议越过前置 · 成立，建议与实际执行保护要分开看
+
+`log/status.ts:131–145` 把 false 视为已知，审计开关 true、推理开关 false 且两服务开通字段存在时，即使授权 false 或审计 openStatus=false 也会给 inference enable。`log/inference-enable.ts:38` 调用 `log/shared.ts:267–277` 实际只轮询审计开关，不能据此断言执行器已经检查了全部条件。`account.ts:973` 也只把推理状态传给建议函数，需一起修。
+
+```ts
+function logNext(s: LogServiceStatus) {
+  const audit = deliveryStep(s.slrAuthorized, s.audit, s.auditSwitch);
+  if (audit !== "ready") return { target: "audit", step: audit } as const;
+  return { target: "inference",
+    step: deliveryStep(s.slrAuthorized, s.inference, s.inferenceSwitch) } as const;
+}
+```
+
+| 首个未满足条件 | 唯一建议 | 禁止出现 |
+|---|---|---|
+| 授权未知或 false | 分别提示核实、手动授权 | 所有 enable |
+| 审计开通未知、实例未知或 NotReady | 查询审计状态或等待 | 推理 enable |
+| 审计关闭或无实例 | 先确认开通或创建审计实例 | 推理 enable |
+| 审计已开、Ready，开关 false/null | log audit enable | 推理 enable |
+| 审计就绪，推理服务或实例未确认 | 核实推理服务 | 直接开推理开关 |
+| 两者已开、Ready，只有推理开关 false/null | log inference enable | 重复开审计 |
+| 全部就绪 | 无操作 | 任意 enable |
+
+分别在 telemetry.test.ts、doctor-account-display.test.ts 和 doctor-account-evidence.test.ts 表测。对同一输入比对两个命令的建议、授权值和第 14 项字段；推理服务明确关闭时先提示核实开通流程，不把“已知关闭”说成未知。status 不执行任何开通。
+
+<a id="r18"></a>
+### 18. 生产文件错配提前退出 · 成立，建议先修裸 doctor
+
+`core/config/loader.ts:73–81、107、370–376` 规定生产文件不得带 control_environment，预发文件必须带 pre。两种错配均抛 ConfigEnvironmentMismatchError。`runtime/create-cli.ts:139–142` 的 isConfigReadFailure 仅接受三类 I/O 错误，因此生产模式没有 preControlPlane 时不会恢复。`checks.ts:906–928` 的 config fail 诊断没有机会运行。
+
+```ts
+// create-cli.ts 的 catch 中。保留前面的 help/version 特例
+const doctorRun = resolution.kind === "run" && resolution.path[0] === "doctor";
+const bareDoctor = resolution.kind === "run" && resolution.path.join(" ") === "doctor";
+recoverable = doctorRun && (isConfigReadFailure(error) ||
+  (error instanceof ConfigEnvironmentMismatchError &&
+    (bareDoctor || preControlPlane !== undefined)));
+if (recoverable) sources.configPath = getConfigPath(sourcePlane);
+```
+
+这里特意只为裸 doctor 扩大恢复范围，保留已有预发恢复能力。核心验收为 `bl doctor --output json` 对两个方向均生成 config fail、退出 1，绝不读取错配文件内的凭证。agent 没有 config 行，若也恢复，须显式增加配置异常提示，避免无声忽略。其余 doctor 子命令保留原来的 I/O 降级范围。若要四入口全部对称，建议按下面的完整方案实施：
+
+1. 在 runtime 捕获错配时仅对四个体检入口恢复，记录 `configEnvironmentMismatch: true` 与真实 configPath，使用空 file，保留 output、language 等展示设置。预发沿用 buildSources 的环境过滤，不可把原始 process.env 直接作为预发控制面来源。
+2. 在鉴权中间件读取该标记，跳过错配域的注入和会话构造。`create-cli.ts:434–459` 的独立控制面加载也传递失败状态。禁止回落至另一个配置、刷新或重写文件。
+3. 联网入口在任何 peek 或请求前生成带明确原因的未执行项，保留 account 十个固定 ID；独立输出配置诊断。不要仅删除 preControlPlane 条件后继续使用环境凭证。普通业务命令仍抛错。验收错配双向、合法生产、合法预发、非体检命令、坏 JSON、非法 BAILIAN_PRE，断言错配零请求、配置内容不变。
+
+<a id="r19"></a>
+### 19. PATH 时限不覆盖整个扫描 · 成立，有两类独立阻塞
+
+`checks.ts:143–190` 用 Promise.race 限制等待时间，未取消 readdir/stat/realpath。即使 race 返回，底层操作也可能占用工作线程并延迟进程退出。`609–624、659` 又同步 realpath 和重复调用 versionOwnedByPathHit，后者 `115–136` 向上最多六层同步读包清单。当前默认每目录 250 ms、总计 2000 ms 只约束部分步骤，不能推断所有机器都会卡死。
+
+建议先移除主进程重复 I/O，再为硬时限引入独立受控子进程。不要执行 PATH 搜到的任何 bl。以下为父进程监督逻辑示意，start、decode 由打包入口和消息校验器实现。
+
+```ts
+import type { ChildProcess } from "node:child_process";
+
+function supervise<T>(start: () => ChildProcess, decode: (v: unknown) => T,
+                      ms: number, fallback: () => T): Promise<T> {
+  return new Promise(resolve => {
+    const deadline = performance.now() + ms;
+    let child: ChildProcess;
+    try { child = start(); } catch { resolve(fallback()); return; }
+    let done = false;
+    const finish = (value: T) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { if (child.connected) child.disconnect(); } catch { /* IPC 已关闭 */ }
+      try {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      } catch { /* 不阻塞父进程返回 */ }
+      child.unref();
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(fallback()),
+      Math.max(0, deadline - performance.now()));
+    child.on("error", () => { if (!done) finish(fallback()); });
+    child.once("exit", () => { if (!done) finish(fallback()); });
+    child.once("message", value => {
+      if (done) return;
+      try { finish(performance.now() < deadline ? decode(value) : fallback()); }
+      catch { finish(fallback()); }
+    });
+  });
+}
+```
+
+- Node 包使用固定随包 helper 入口、绝对路径运行时、stdio 为 ignore/ignore/ignore/ipc。单文件发布需在同一受信二进制中提供专用内部入口并校验 IPC，禁止递归进入普通 CLI。若某发布形态不支持，显式报告扫描未完成。使用最小环境，禁止继承凭证、加载钩子或执行 package scripts。父进程启动本身应避免同步访问待测挂载。
+- 子进程接收目录、bin 列表、当前入口、包名和预算，完成枚举、访问判断、真实路径、去重、版本检查，按真实目录缓存包信息。限制清单大小，只读普通文件。结果含 `{path,target,version?}[]`、runningTarget、skipped、unexamined，父进程只比较数据。超时保守地把尚无确认结果的目录列为 unexamined，不能输出“未安装”。若需要保留部分命中，按目录发进度消息，最终帧才调用 finish。
+- 清理异常可另记不含路径的诊断码，保持 error 监听直到 close。父进程不能无限等待退出确认。即使发出终止信号，内核不可中断 I/O 也可能推迟回收，承诺的是父进程有界等待。单纯换异步 API 或 worker 内 Promise.race 不能证明这一点。
+- 验收用受控 helper 分别停在枚举、stat、realpath、读取清单，另测异常退出、错误帧、正常结果及迟到消息。外层测试进程测报告到达和 CLI 退出两段时间，给调度留余量，检查无重复输出、无挂起 IPC。分别跑 Node 和实际单文件发行物。不要用真实故障挂载做日常 CI。
+
+<a id="r20"></a>
+### 20. 任一执行位被当作可执行 · 成立，POSIX 文件权限
+
+`(stat.mode & 0o111) !== 0` 仅说明某类身份有执行位。例如普通文件归当前非特权用户所有，模式 0o001，只有其他用户有执行位，当前所有者并不能执行。保留 isFile，替换权限位判断，放在 19 的同一时限内。
+
+```ts
+import { constants } from "node:fs";
+import { access } from "node:fs/promises";
+
+if (process.platform !== "win32") {
+  try {
+    await access(path, constants.X_OK);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EACCES" || code === "ENOENT" || code === "ENOTDIR")
+      return { missing: true };
+    return { stalled: true };
+  }
+}
+```
+
+目录本身不可读仍按 skipped，单个文件无执行权限不算安装，继续扫描。X_OK 是当前访问能力的近似检查，不能据此保证随后一定能启动。Windows 使用 PATHEXT。验收 mock access 拒绝、普通用户 0o001/0o100、目录、断链、正常链接，root 下不依赖 chmod 制造拒绝。
+
+<a id="r21"></a>
+### 21. 不可读目录显示未安装 · 成立，已有状态正确，摘要与建议错
+
+`hosts.ts:156、190` 不可读时返回空数组和 warn；`hostSubcheck:294` 已正确优先处理。`summarizeStatesText:268` 对空数组返回未安装，`agent.ts:230–260` 又按是否有断链选择重装。应在 summarizeStatesText 开头和建议分流处同时处理。
+
+```ts
+// hosts.ts
+if (scan.dirState === "unreadable") return {
+  "en-US": "Cannot read the skills directory",
+  "zh-CN": "无法读取技能目录",
+};
+// agent.ts，作为 localizedSuggestion 的第二参数
+const fix = scan.dirState === "unreadable"
+  ? { "en-US": "Check directory read and traversal permissions, then retry.",
+      "zh-CN": "请检查技能目录的读取权限及父目录的访问权限，再复查。" }
+  : scan.entries.some(e => e.state === "broken_link")
+    ? LABELS.fixBroken : LABELS.fixAll;
+```
+
+聚合路径 `agent.ts:320–328` 和 `checks.ts:1065、1139` 同样区分 unreadable 与缺少 SKILL.md。混合故障按宿主给建议。验收 mock readdir 抛 EACCES 时标题和 evidence 含不可读、建议无 skill init；ENOENT、可读空目录、断链分别保留原判定。指定宿主不能带入其他宿主的 MCP 信息。
+
+<a id="r22"></a>
+### 22. 复查命令参数错误 · 成立，存在设置值时才会拼入
+
+`emit.ts:23–34` 对四个入口统一处理非空值。`core/types/command.ts:269–293` 与 `runtime/resolve.ts:62–71` 决定参数可见性。doctor 与 agent 的 auth 为 none，auth 和 account 有 optionalConsole。配置继承 workspace 时离线提示可能无法解析；在线 dry-run 重放可能真的发查询。替换 structuredOutputCommand 的参数构造部分，后续沿用 quoteHintValue 与 formatCommand。
+
+```ts
+const args = [commandPath, "--output", "json"];
+const filters: Array<[string, unknown]> = [];
+if (commandPath === "doctor agent") filters.push(["--host", ctx.flags.host]);
+if (commandPath === "doctor auth") filters.push(["--type", ctx.flags.type]);
+if (commandPath === "doctor account") filters.push(["--model", ctx.flags.model]);
+if (commandPath === "doctor auth" || commandPath === "doctor account") {
+  filters.push(["--workspace-id", ctx.settings.workspaceId],
+    ["--console-region", ctx.settings.consoleRegion],
+    ["--console-site", ctx.settings.consoleSite]);
+}
+if (ctx.settings.dryRun) args.push("--dry-run");
+```
+
+dryRun 属于全局参数。复查如需保留显式 --config，应从已解析的非敏感配置名取值并按同一规则引用。禁止直接拼原 argv、Key、令牌或可能带凭证的 URL。验收对四入口做“生成参数 → 同一解析器重新解析”测试，覆盖带空格与单引号的值、离线继承 workspace、在线预演零请求。现有引号规则面向 POSIX，Windows 命令行需单独验证。
+
+<a id="r23"></a>
+### 23. 预发工作空间目录误路由 · 成立
+
+`core/config/control-plane.ts:258–281` 将线上工作空间重写为 pre-maas，`core/client/client.ts:229–231` 的 baseUrl getter 已执行重写。`probe.ts:313` 把该值交给 modelCatalogPath。`.pre-maas.aliyuncs.com` 不满足 `.maas.aliyuncs.com` 后缀，普通 Key 因此命中公共路径。`core/config/model-endpoints.ts:77` 已有两种域名的锚定匹配。
+
+```ts
+// modelCatalogPath 内保留原有线上后缀兼容行为
+const hostname = hostnameOf(baseUrl);
+const compatible = kind === "token-plan" ||
+  (hostname !== undefined &&
+    (workspaceHost.test(hostname) || hostname.endsWith(".maas.aliyuncs.com")));
+```
+
+如果全量盘点证明线上没有正则以外的合法形式，可另行收紧旧后缀。不要用 includes("maas")。验收北京/新加坡线上和预发工作空间均为 `/compatible-mode/v1/models`，普通公共域名仍为 `/api/v1/models?page_no=1&page_size=1`，Token Plan 保持兼容，附加其他域名后缀不匹配。同步测登录验证和 doctor auth 的请求路径及响应形状。
+
+<a id="r24"></a>
+### 24. 国内预发严格解析遗漏 · 成立，区分站点识别和最终主机
+
+`core/config/schema.ts:17–21` 的 REGIONS 只有三个公共 DashScope 入口。`token-plan/utils.ts:75–96` 已识别国际预发、两地预发工作空间，遗漏 `PRE_MODEL_STUDIO_HOST = modelstudio-pre.aliyuncs.com`。旧 modelStudioHost 会回退 cn，`tryModelStudioHost:110` 没有兜底，`account-model.ts:70–87` 因而可能未发请求即返回 unknown。
+
+```ts
+// 从 bailian-cli-core 同时导入 PRE_MODEL_STUDIO_HOST
+if (
+  hostname === PRE_MODEL_STUDIO_HOST ||
+  hostname === "modelstudio.cn-beijing.aliyuncs.com" ||
+  /^[a-z0-9_-]+\.cn-beijing\.(?:pre-)?maas\.aliyuncs\.com$/i.test(hostname ?? "") ||
+  hostname === "dashscope.aliyuncs.com"
+) return "cn";
+```
+
+这只确定站点。`tryModelStudioHost` 仍返回标准 cn 签名主机，`core/client/client.ts:539–548` 在预发配置下通过 `resolvePreOpenApiHost` 决定最终主机，保留签名前后校验。不要在工具函数硬编码直连预发。额外检查普通公共预发 `PRE_DASHSCOPE_HOST`，其在 control-plane.ts:268–277 可能由多个站点重写而来，不能仅凭共享主机猜 cn。
+
+验收直接测 resolveModelStudioRegion 和 tryModelStudioHost，覆盖国内预发 → cn、国际预发 → intl、陌生域名 → undefined、后缀仿冒不匹配。另用模拟传输检查预发签名最终走正确站点。只测旧 modelStudioHost 会因默认值而漏报。
+
+<a id="r25"></a>
+### 25. 离线会话状态含义混淆 · 部分成立，差异真实，语义需明确
+
+`doctor.ts:62` 和 `agent.ts:225、268、336` 无参数调用 doctorCredentialState；`auth.ts:708` 与 `account.ts:1301–1306` 传入实际会话结果。`local-context.ts:54–61` 的注释明确离线采用本地能力口径，`core/doctor/types.ts:59–65` 却只有 resolved/missing，无法让脚本从同名字段区分“可换取”和“已有会话”。仅 AK/SK 即可复现两种输出。这是契约歧义，没有证据表明离线真的换取了会话。
+
+```ts
+// 最小兼容改法，仅声明本次实际持有或读到的会话
+const { apiKey, console: consoleCred } = context.auth;
+const consoleReady = options.consoleSession ?? Boolean(consoleCred?.token?.trim());
+return {
+  apiKey: apiKey ? "resolved" : "missing",
+  console: consoleReady ? "resolved" : "missing",
+};
+```
+
+离线没读 OAuth 缓存时 missing 只能表示本次未取得，可在 identity.structured 标记 `console_cache_checked: false`、`signing_configured` 和 `console_oauth_configured`。若要求两入口对缓存也一致，另接入不刷新、不写盘的只读 peek，不能为离线新增网络。测试静态令牌、仅签名、仅 OAuth 声明、缓存命中、显式传 false 覆盖静态值以及独立预发源不可读。保留 `mergeAuthState` 的控制面隔离。
+
+<a id="r26"></a>
+### 26. 双语标题混排 · 成立
+
+`account.ts:431–441` 先 localize，537–538 再把一个后缀拼入中英文。786 行的 total 同理，数字正常，缺 total 才会混排。`counting.ts:13–19` 已有 serverCountLabelText，可直接复用。只供当前语言显示的 evidence 可以继续 localize。
+
+```ts
+const sampleHeadline = !sampled
+  ? { "en-US": "", "zh-CN": "" }
+  : catalogTotal === null
+  ? { "en-US": " (sampled " + models.length + ", catalog size unknown)",
+      "zh-CN": "（抽样 " + models.length + " 个，目录总数未知）" }
+  : { "en-US": " (sample " + models.length + "/" + catalogTotal + ")",
+      "zh-CN": "（抽样 " + models.length + "/" + catalogTotal + "）" };
+// 537、538 行末分别拼 sampleHeadline["en-US"] 和 sampleHeadline["zh-CN"]
+
+// checkModelLimits 内，从 counting.ts 导入 serverCountLabelText
+const label = serverCountLabelText(countValue(response.output?.total), quotas.length);
+const total = localize(label); // 只供当前语言 evidence 使用
+const en = typeof label === "string" ? label : label["en-US"];
+const zh = typeof label === "string" ? label : label["zh-CN"];
+// 794–795 的 localizedHeadline 使用以下对象
+const titles = {
+  "en-US": en + " limit row(s) visible to this key",
+  "zh-CN": "当前 Key 可见限流记录 " + zh + " 条",
+};
+```
+
+用中英文分别生成一次报告，断言同一输入的两份 conclusion 对象完全相同；再分别检查抽样已知、未知、未抽样和缺 total 时的固定词组。模型名本身可含多种语言，不要用“整行不能出现汉字”误杀合法数据。
+
+<a id="r27"></a>
+### 27. 技能建议丢译文 · 成立
+
+`checks.ts:1132–1148` 的 checkAgent 只保存 suggestion。`core/doctor/check-report.ts:242–244` 在 suggestionI18n 缺失时调用 bilingual，把当前译文填入两栏。`agent.ts:251–260` 已采用推荐模式。最小替换保留三元表达式中的全部双语文案。
+
+```diff
+-    check.suggestion = localize(
++    Object.assign(check, localizedSuggestion(localize,
+       broken.length > 0
+         ... 原有的双语分支，按第 21 项分开不可读目录 ...
+-    );
++    ));
+```
+
+以上为定位示意，省略行不能作为补丁直接执行。也可将原三元式赋给 `const fix: BilingualText`，再执行 `Object.assign(check, localizedSuggestion(localize, fix))`。分别跑断链、缺文件、未安装、不可读、正常，核对 `finding.nextSteps[0].action` 和 suggestionI18n 两种语言，正常时 nextSteps 为空。
+
+<a id="r28"></a>
+### 28. 联网无结论仍报本机无问题 · 成立，属于终端文案
+
+`render.ts:427–433` 只看问题数。无凭证的在线 account 十项 unknown，completion=none、退出 0，仍可能出现“本机未发现需要处理的问题”。同屏已有计数与缺口数，不能据此说 JSON 将未知标为了 pass。保持退出码和结构化结果不变。
+
+```ts
+// footerSummaryLine 中替换 health，其余 openGaps 拼接保留
+const health = problems.length > 0
+  ? problems.length + " " + localize(LABELS.issuesFound)
+  : report.mode === "offline"
+  ? localize(LABELS.allClear)
+  : report.completion === "none" || report.summary.counts.pass === 0
+  ? localize({ "en-US": "No online verdict", "zh-CN": "联网检查未得出结论" })
+  : report.completion === "partial" || open > 0
+  ? localize({ "en-US": "No issues in verified checks", "zh-CN": "已核验项未发现异常" })
+  : localize({ "en-US": "Online checks passed", "zh-CN": "联网检查通过" });
+```
+
+验收离线无问题、联网全部未运行、全部无结论、部分通过、顶层完整但子项有缺口、全部通过和存在 warn/fail。`core/doctor/check-report.ts:161–167` 的 completion 只计算顶层，不能用它代替 unverified。预演时若另传明确 dryRun 标记，可优先展示“预演，未发送查询”。
+
+<a id="r29"></a>
+### 29. 注册清单重复读取 · 成立，低概率并发一致性问题
+
+`mcp/agent-config.ts:800、814` 第一次读取后统计 records，第 833 行调用 connectedMcpPaths，该函数 694 行再次 readManifest。若同一 serverCode 在两次间新增另一个登记，matchedRegistrationCount 可能大于 managedCount。`719` 还用对象引用比较 `target.managed !== record`，只传复制的 records 或只缓存计数都不够。
+
+```ts
+// 最小改动，connectedMcpPaths 末尾新增可选参数
+// agentFilter?: NativeMcpAgent, snapshot?: RegistrationManifest,
+// 原 try 块内替换为
+manifest = snapshot ?? readManifest(configDir);
+// inventory 调用末尾传 agentFilter, parsed
+```
+
+更彻底的重构是抽出接收 manifest 与 records 的内部匹配函数，将 705 行起的逻辑原样移入。独立调用 connectedMcpPaths 仍自行读一次并过滤；inventory 直接传 parsed 和 814 行 records，保留 serverCode 集合、宿主筛选、指纹匹配和不可读回调。两者都不得重新解析清单。此举只保证登记清单一致，宿主原生配置仍可能同时变化。
+
+验收对清单路径单独计数，第一次读给快照 A，若二读则给不同 B。断言仅一次、使用 A、matchedRegistrationCount ≤ managedCount。另测损坏、空清单、过滤其他宿主、一个登记匹配多个路径只计一次。
+
+<a id="r30"></a>
+### 30. 联网测试环境隔离遗漏 · 部分成立，原定位已变化
+
+`e2e/doctor.e2e.test.ts:596–605` 已展开 NO_CREDENTIAL_ENV，188–196 清理两组签名变量及临时令牌。该常量仍缺 BAILIAN_PRE 等设置。52–59、662–672、779–790、826–836 仍手写部分变量并依赖本地代理端口不可达。是否受污染取决于父环境及测试运行器已有清理。尤其 696–697 明确要求 team_plan 未运行，继承签名配置会改变分支。
+
+```ts
+// 定义在 NO_CREDENTIAL_ENV 之后，避免顶部常量初始化顺序问题
+function doctorEnv(dir: string) {
+  return {
+    ...NO_CREDENTIAL_ENV,
+    HOME: dir, USERPROFILE: dir, BAILIAN_CONFIG_DIR: dir,
+    BAILIAN_PRE: undefined, BAILIAN_PRE_CONSOLE_ORIGIN: undefined,
+    BAILIAN_PRE_CONSOLE_GATEWAY: undefined, BAILIAN_WORKSPACE_ID: undefined,
+    HTTP_PROXY: undefined, HTTPS_PROXY: undefined, ALL_PROXY: undefined,
+    http_proxy: undefined, https_proxy: undefined, all_proxy: undefined,
+    NO_PROXY: undefined, no_proxy: undefined,
+  };
+}
+// 在需要模拟传输失败的 test 内使用，configDir 为该用例的独立目录
+const fetch = vi.spyOn(httpTransport, "fetch")
+  .mockRejectedValue(new TypeError("fetch failed"));
+const result = await runCommandInProcess(DOCTOR_ROUTES,
+  ["doctor", "auth", "--type", "api-key", "--output", "json"],
+  { ...doctorEnv(configDir), DASHSCOPE_API_KEY: "sk-fixture-unreachable" });
+expect(fetch).toHaveBeenCalled();
+expect(result.exitCode).toBe(0);
+```
+
+先铺基础环境，再覆盖该用例专用变量，尤其 307–314 和另一个预发用例必须在最后设置 BAILIAN_PRE=1。保留 141 行 restoreAllMocks 和目录 finally。无缓存场景断言 fetch 零次，缓存命中断言发生读取、未尝试换取或刷新，传输失败为 unknown 且无拒绝文案。用虚构的两套父进程变量和预发开关重复跑，结果应一致。测试不得依赖某代理端口无人监听。
+
+<a id="r31"></a>
+### 31. 二进制夹具目录未清理 · 成立
+
+`doctor-probe.test.ts:554–560` 每次 binaryOf 都新建目录，只返回 payload 路径，调用方没有登记根目录。紧邻的 Windows 测试有自己的 finally，不能覆盖此处。建议只在 executable header parsing 的 describe 中维护目录集合，创建后立刻登记，确保 build 或断言抛错也能回收。将 afterEach 加到 vite-plus/test 导入。
+
+```ts
+const roots = new Set<string>();
+afterEach(() => {
+  for (const root of roots) {
+    rmSync(root, { recursive: true, force: true });
+    roots.delete(root);
+  }
+});
+function binaryOf(build: (head: Buffer) => void, size = 512): string {
+  const root = mkdtempSync(join(tmpdir(), "bl-doctor-bin-"));
+  roots.add(root);
+  const path = join(realpathSync(root), "payload");
+  const head = Buffer.alloc(size);
+  build(head);
+  writeFileSync(path, head);
+  return path;
+}
+```
+
+现有顺序用例可用该集合。若改为 concurrent，改用测试上下文的逐例清理或每例 try/finally，避免交叉删除。验收同一用例多次创建、构建中抛错、重复运行，检查本次登记路径均已消失，禁止全局按前缀清理其他运行的目录。
+
+## 建议交付顺序和合并验收
+
+| 批次 | 编号 | 合并前可以观察到的结果 |
+|---|---|---|
+| A 异常及输出 | 1–3 | 十个账号项可完整输出，三种错误字段无虚构签名标记，终端无法被输入插入新行 |
+| B 测试稳定性 | 4–6、30、31 | Linux x64 敏感卷、macOS arm64、Windows 原生均能区分平台行为，环境与目录可恢复 |
+| C 数据与鉴权范围 | 7–13、23–26 | 无隐式换取，目标、时间窗、限额归属和抽样分母可由请求记录复核 |
+| D 投递 | 14–17 | 同一输入在 doctor、monitor、log 的授权事实和建议一致 |
+| E 本地诊断 | 18–22、29 | 错配文件不被使用，扫描有界退出，访问失败不建议重装，提示可重放 |
+| F 文案 | 27–28 | 中英文转换不丢字段，联网无结论有明确提示 |
+
+以下命令**尚未运行**，供后续获准实现时在独立 CLI 测试工作区使用。根 package.json 指定 pnpm 10.33.2、test 脚本为 vp test。先按项目要求准备依赖，测试环境仅用虚构配置与模拟传输。
+
+```sh
+pnpm exec vp test run packages/commands/tests/doctor-probe.test.ts \
+  packages/commands/tests/doctor-report-hygiene.test.ts \
+  packages/commands/tests/doctor-render.test.ts \
+  packages/core/tests/client-openapi-success.test.ts \
+  packages/core/tests/client-console-readonly.test.ts \
+  packages/core/tests/openapi-provider.test.ts
+
+pnpm exec vp test run packages/commands/tests/doctor-account-evidence.test.ts \
+  packages/commands/tests/doctor-account-display.test.ts \
+  packages/commands/tests/doctor-model-samples.test.ts \
+  packages/commands/tests/doctor-mcp-registration.test.ts \
+  packages/commands/tests/telemetry.test.ts \
+  packages/core/tests/doctor-report.test.ts
+
+pnpm exec vp test run packages/commands/tests/e2e/doctor.e2e.test.ts \
+  packages/commands/tests/e2e/doctor-ask.e2e.test.ts
+```
+
+最后补跑新增的 runtime 配置、站点解析、PATH 子进程与平台测试，按仓库 CI 做类型检查和全量回归。逐项比较输出文本、JSON、调用记录、退出码与文件变更。只要未能取得证据，就应能从 reasonCode、completion 或明确的范围说明中看出限制。账号十项顺序以 head 的 ACCOUNT_FIELDS 和 E2E 断言为准，PR 描述中提到的余额、欠款不在该版本的十项内。
