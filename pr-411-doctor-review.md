@@ -1,6 +1,6 @@
 # PR #411 · bl doctor 复审与修复方案
 
-> **最新复核** [51eaa7de 的 R1–R9 验证与剩余问题](#review-51eaa7de) · 9 个原始反例均已修复，新增跨平台测试仍需调整。[第二轮记录](#review-26dd10cd)及首轮评审保留作对照。
+> **最新复核** 2026-12-25 · [第五轮 483dc478](#review-483dc478) · 上一轮 29 项未全部修复，新一轮 30 项逐项核对。历史记录见[第四轮](#review-5b4603da)及下方记录。
 
 - 日期 2026-12-25（上海时间）。对象 [modelstudioai/cli #411](https://github.com/modelstudioai/cli/pull/411)，状态 Open，未合并。
 - 审查版本 `feat/doctor@9a3f5abd6e8b9b8346978f151232f9827fca579a`，GitHub 返回的目标分支基线 `main@0a2a6dff8f17afd00106ff60ab626567e85f3091`。按 head 核验现象，不把所有问题都归因于此次新增。原评审未给 SHA，行号以表中固定链接为准。
@@ -1216,3 +1216,138 @@ async probeSigningSnapshot(): Promise<SigningProbe> {
 | [分片 4](https://github.com/modelstudioai/cli/actions/runs/51712083994/job/159858385383) | doctor-path-report 4 |
 
 [最终汇总检查](https://github.com/modelstudioai/cli/actions/runs/51712083994/job/159860394824)也已通过。工作流使用 Ubuntu，不能据此排除 T1。建议在 Windows 上运行 doctor-path-scan.test.ts，分别验证 stat、realpath 两组错误注入，在 POSIX 上再覆盖 access。
+
+<a id="review-5b4603da"></a>
+
+## 第四轮复核 · 2026-12-25 · 5b4603da
+
+[modelstudioai/cli #411](https://github.com/modelstudioai/cli/pull/411) 仍为 Open。审查版本 `feat/doctor@5b4603dacff1347a39c0f9d6719fc2902ae2edc9`，目标基线 `main@0a2a6dff8f17afd00106ff60ab626567e85f3091`。相对[第三轮的增量](https://github.com/modelstudioai/cli/compare/51eaa7de0d74d2d230e52abec55ce8f34548a77a...5b4603dacff1347a39c0f9d6719fc2902ae2edc9)共 1 个提交、8 个文件。
+
+**T1–T5 均可关闭。** 本次增量未发现新的产品行为回归。建议补强一处 Windows 测试，避免将来删除错误处理时测试仍通过。
+
+| 编号 | 级别 | 问题 | 位置 | 建议 |
+| --- | --- | --- | --- | --- |
+| U1 | P3 | `missing candidate` 未触发预设的 `stat` 错误 | [doctor-path-scan.test.ts:368](https://github.com/modelstudioai/cli/blob/5b4603dacff1347a39c0f9d6719fc2902ae2edc9/packages/commands/tests/doctor-path-scan.test.ts#L368)、[path-scan.ts:137](https://github.com/modelstudioai/cli/blob/5b4603dacff1347a39c0f9d6719fc2902ae2edc9/packages/commands/src/commands/doctor/path-scan.ts#L137) | 让首个候选出现在目录中，并断言错误分支命中一次 |
+
+### 第三轮逐项验证
+
+| 编号 | 结论与代码依据 | 验证结果 |
+| --- | --- | --- |
+| T1 | 已修复。[doctor-path-scan.test.ts:407](https://github.com/modelstudioai/cli/blob/5b4603dacff1347a39c0f9d6719fc2902ae2edc9/packages/commands/tests/doctor-path-scan.test.ts#L407)、[doctor-path-scan.test.ts:445](https://github.com/modelstudioai/cli/blob/5b4603dacff1347a39c0f9d6719fc2902ae2edc9/packages/commands/tests/doctor-path-scan.test.ts#L445) 使用平台分隔符和适用的操作集合，[doctor-path-scan.test.ts:458](https://github.com/modelstudioai/cli/blob/5b4603dacff1347a39c0f9d6719fc2902ae2edc9/packages/commands/tests/doctor-path-scan.test.ts#L458) 按实际卷判断大小写，Windows 用例也不再依赖创建符号链接。 | 模拟 Linux 的 stat、access、realpath 和 Windows 的 stat、realpath 分别抛 EIO，五组均仅跳过坏目录，命中好目录。原生 macOS 上只读扫描 `/bin/LS` 与 `/bin/ls`，两者均与实际文件系统一致。 |
+| T2 | 已修复。[path-scan.ts:182](https://github.com/modelstudioai/cli/blob/5b4603dacff1347a39c0f9d6719fc2902ae2edc9/packages/commands/src/commands/doctor/path-scan.ts#L182) 解析失败时保留未知值，[checks.ts:414](https://github.com/modelstudioai/cli/blob/5b4603dacff1347a39c0f9d6719fc2902ae2edc9/packages/commands/src/commands/doctor/checks.ts#L414) 在有命中但运行目标未知时返回警告。 | 模拟入口 realpath 抛 EIO、PATH 命中一个有效文件，得到“无法确认是否存在重复安装”。另见 [doctor-path-report.test.ts:67](https://github.com/modelstudioai/cli/blob/5b4603dacff1347a39c0f9d6719fc2902ae2edc9/packages/commands/tests/doctor-path-report.test.ts#L67)、[doctor-path-report.test.ts:80](https://github.com/modelstudioai/cli/blob/5b4603dacff1347a39c0f9d6719fc2902ae2edc9/packages/commands/tests/doctor-path-report.test.ts#L80) 的同目标别名与不同目标对照。 |
+| T3 | 已修复。[path-scan.ts:140](https://github.com/modelstudioai/cli/blob/5b4603dacff1347a39c0f9d6719fc2902ae2edc9/packages/commands/src/commands/doctor/path-scan.ts#L140) 预算耗尽时通过 `break bins` 退出两层循环。 | 目录读取模拟耗时 260 ms，单目录预算 250 ms。分别传入 1、2、3 个名称，均只记 1 个未检查目录、回调 1 次。对应 [doctor-path-scan.test.ts:353](https://github.com/modelstudioai/cli/blob/5b4603dacff1347a39c0f9d6719fc2902ae2edc9/packages/commands/tests/doctor-path-scan.test.ts#L353)。 |
+| T4 | 已修复。[account.ts:880](https://github.com/modelstudioai/cli/blob/5b4603dacff1347a39c0f9d6719fc2902ae2edc9/packages/commands/src/commands/doctor/account.ts#L880) 校验总数，[account.ts:918](https://github.com/modelstudioai/cli/blob/5b4603dacff1347a39c0f9d6719fc2902ae2edc9/packages/commands/src/commands/doctor/account.ts#L918) 保留实读条数。 | 按“总数/实读”测试，缺失/1、0/0、5/1 保持通过。0/1、-1/1、非法字符串/1、1/2 均为 `unknown/inconclusive`，`total=null`，标题显示下限。中英文环境生成的双语标题相同。对应 [doctor-account-evidence.test.ts:1001](https://github.com/modelstudioai/cli/blob/5b4603dacff1347a39c0f9d6719fc2902ae2edc9/packages/commands/tests/doctor-account-evidence.test.ts#L1001)。 |
+| T5 | 已修复。[client.ts:219](https://github.com/modelstudioai/cli/blob/5b4603dacff1347a39c0f9d6719fc2902ae2edc9/packages/core/src/client/client.ts#L219)、[client.ts:231](https://github.com/modelstudioai/cli/blob/5b4603dacff1347a39c0f9d6719fc2902ae2edc9/packages/core/src/client/client.ts#L231)、[client.ts:241](https://github.com/modelstudioai/cli/blob/5b4603dacff1347a39c0f9d6719fc2902ae2edc9/packages/core/src/client/client.ts#L241) 均优先使用 provider。 | 仅静态凭证时可用，无来源时缺失。双来源下分别模拟 provider 有缓存、空缓存、读取报错、缺少只读接口，得到 ready、absent、indeterminate、indeterminate。没有回退到静态凭证，主动取凭证的调用次数为 0。对应 [openapi-provider.test.ts:676](https://github.com/modelstudioai/cli/blob/5b4603dacff1347a39c0f9d6719fc2902ae2edc9/packages/core/tests/openapi-provider.test.ts#L676)。 |
+
+### U1 · 让 Windows 用例真正覆盖列举后文件消失
+
+[doctor-path-scan.test.ts:373](https://github.com/modelstudioai/cli/blob/5b4603dacff1347a39c0f9d6719fc2902ae2edc9/packages/commands/tests/doctor-path-scan.test.ts#L373) 仅在 `directory` 分支创建 `BL.CMD`。另一分支为该路径模拟了 `ENOENT`，但实际只写入 `bl.EXE`。[path-scan.ts:146](https://github.com/modelstudioai/cli/blob/5b4603dacff1347a39c0f9d6719fc2902ae2edc9/packages/commands/src/commands/doctor/path-scan.ts#L146) 先从目录映射查找候选名，未找到就直接继续。因此当前用例覆盖了首选扩展名不存在，遗漏了目录列举成功后文件消失的情况。[path-scan.ts:79](https://github.com/modelstudioai/cli/blob/5b4603dacff1347a39c0f9d6719fc2902ae2edc9/packages/commands/src/commands/doctor/path-scan.ts#L79) 目前能正确处理后一种情况。
+
+**复现与反证。** 固定 `PATHEXT=.CMD;.EXE`，记录扫描器调用 `stat` 的顺序。仅在内存副本中移除 [path-scan.ts:79](https://github.com/modelstudioai/cli/blob/5b4603dacff1347a39c0f9d6719fc2902ae2edc9/packages/commands/src/commands/doctor/path-scan.ts#L79) 对 `ENOENT` 的处理，保持目录级异常处理不变，再跑同一组输入。
+
+| 目录列举结果 | 当前实现的 stat 顺序 | 当前命中 | 移除该处理后 |
+| --- | --- | --- | --- |
+| 仅 `bl.EXE` | `bl.EXE` | `bl.EXE` | 仍命中，原断言无法捕获回归 |
+| `BL.CMD`、`bl.EXE`，第一个 stat 抛 ENOENT | `BL.CMD` → `bl.EXE` | `bl.EXE` | 无命中，补强后的断言失败 |
+
+**建议补丁。** 在现有参数化测试内做以下改动，沿用原来的清理逻辑。普通文件即可，不需要符号链接权限或真实删除竞态。
+
+```diff
+ const first = join(root, "BL.CMD");
++const missingStat = vi.fn();
+ if (kind === "directory") mkdirSync(first);
+ else {
++  writeFileSync(first, "fixture\n");
+   vi.doMock("node:fs/promises", async (importOriginal) => {
+@@
+       if (String(path) === first) {
++        missingStat();
+         throw Object.assign(new Error("missing candidate"), { code: "ENOENT" });
+@@
+ expect(result.hits).toEqual([second]);
+ expect(result.skipped).toEqual([]);
++if (kind === "missing candidate") expect(missingStat).toHaveBeenCalledTimes(1);
+```
+
+验收时保留目录用例。文件消失用例须同时满足首个候选触发一次模拟错误、命中第二个候选、未跳过整个目录。若还想覆盖首个文件从未出现，可另保留一组仅创建 `bl.EXE` 的输入。
+
+### 验证范围
+
+逐文件核对本轮差异，使用 Node.js 从固定版本源码提取扫描、报告、限额及鉴权函数运行，替换外部依赖。额外复测 PATH 的四个对照场景，同一目标通过，不同目标报告两份安装，完整空扫描给出安装提示，存在未检查目录的空扫描不提示安装。
+
+Windows 和 Linux 分支使用内存文件系统模拟，未在原生 Windows 或区分大小写的 macOS 卷上执行。本地未运行完整 CLI 测试套件，未连接业务服务。仅只读查看已有 CI，未触发工作流或向 PR 发表意见。
+
+[GitHub Actions #1214](https://github.com/modelstudioai/cli/actions/runs/51714075622) 的 lint、类型检查、构建和四个测试分片均成功。按分片日志合计 13,526 项通过、310 项跳过。本轮改动的四个测试文件中，doctor-account-evidence 通过 34 项，doctor-path-report 通过 7 项，doctor-path-scan 通过 28 项、跳过 1 项，openapi-provider 通过 149 项。U1 需要上面的反证实验才能区分两种输入，绿色结果本身无法证明模拟错误已触发。
+
+<a id="review-483dc478"></a>
+
+## 第五轮复核 · 2026-12-25 · 483dc478
+
+对象为 [modelstudioai/cli #411](https://github.com/modelstudioai/cli/pull/411)，审查版本 `483dc478055f8b57b8317f7d73127a3e008c2f8b`，基线 `0a2a6dff8f17afd00106ff60ab626567e85f3091`，PR 状态 Open。本轮把同事前一轮的 29 项与新一轮 30 项并列核对。下表的“成立”表示当前源码仍可进入该分支。条件成立的条目需要相应配置、异常或平台组合。静态评审未证明线上出现频率。
+
+### 上一轮 29 项复核
+
+| 编号 | 结论 | 核心证据 | 位置 |
+| --- | --- | --- | --- |
+| O1–O2 | 部分 | 日志目标参数只修了空间/配置；URL 已清理 query，但路径仍泄漏 | [status.ts:77](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/log/status.ts#L77) |
+| O3–O9 | 基本修复 | 只读注入、权限码、空间页结构、到期整天数、无额度空值、团队总数下界、空间标识缺失均有对应代码；团队非法总数和空白空间标识仍漏 | [account.ts:773](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/account.ts#L773) |
+| O10–O11 | 已修复 | 先判断不支持地域，空间解析失败标为未发送遥测 | [account.ts:1316](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/account.ts#L1316) |
+| O12–O13 | 未修复 | 目录读取仍无单目录可终止时限，部分结果到枚举结束才上报 | [path-scan.ts:168](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/path-scan.ts#L168) |
+| O14–O15 | 部分 | Unix 空项已保留；Windows 常见启动脚本可解析，失败时仍回退启动器路径 | [path-scan.ts:129](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/path-scan.ts#L129) |
+| O16–O19 | 基本修复 | 跨宿主建议、配置根校验、技能行标识及报告风险透传已落地；风险标记未覆盖所有建议 | [check-report.ts:244](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/core/src/doctor/check-report.ts#L244) |
+| O20–O25 | 已修复 | 测试默认拒绝非预期请求、凭证来源文案、权限建议、双语名称、指定宿主文案、软链数量均已有处理 | [agent.ts:268](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/agent.ts#L268) |
+| O26–O27 | 部分 | 身份选择参数及提示行完整性已补；doctor/agent 仍漏配置，正文建议仍可拆命令 | [emit.ts:40](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/emit.ts#L40) |
+| O28–O29 | 已修复 | 账号环境隔离补齐；候选文件先创建并断言 stat 异常次数 | [doctor-path-scan.test.ts:486](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/tests/doctor-path-scan.test.ts#L486) |
+
+上一轮并未全部修复。重点遗留为目标参数保留不完整、URL 路径脱敏不足、目录级超时和部分进度丢失。其余问题中有多处已经修复，但新一轮提出了同一实现的边界输入。前一轮 U1 候选文件消失测试已修复，见 [doctor-path-scan.test.ts:486](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/tests/doctor-path-scan.test.ts#L486)。
+
+### 新一轮 30 项逐项结论
+
+| 编号 | 级别 | 判断与现象 | 建议 | 位置 |
+| --- | --- | --- | --- | --- |
+| N1 | P1 | 成立。Windows 参数引号不能阻止 PowerShell ;、$()、反引号等展开 | 命令按 shell 类型格式化。无法确定终端时不要输出可复制的危险值 | [command.ts:42](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/core/src/output/command.ts#L42) |
+| N2 | P1 | 成立。monitor 状态建议只拼固定命令，丢失空间和配置 | 传入 settings，复用安全的目标参数生成器 | [delivery-status.ts:62](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/monitor/delivery-status.ts#L62) |
+| N3 | P1 | 成立。log 建议仅保留空间和配置，遗漏站点、地域、委托身份 | 保存全部显式目标选择并做参数转义 | [status.ts:77](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/log/status.ts#L77) |
+| N4 | P1 | 成立。URL 净化保留 pathname，秘密可通过路径泄漏 | 错误上下文只保留 origin 或统一占位符 | [probe.ts:221](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/probe.ts#L221) |
+| N5 | P1 | 成立。建议整段 wrapText 可拆开命令参数，影响复制 | 正文可折行，命令独立完整成行 | [render.ts:347](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/render.ts#L347) |
+| N6 | P2 | 成立，有边界。目录 read/候选读取无独立期限，外层 2 秒会终止整个扫描并漏后续目录 | 每目录独立可终止任务或按剩余预算抢占，超时继续后续目录 | [path-scan.ts:168](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/path-scan.ts#L168) |
+| N7 | P2 | 成立。仅枚举结束发送一次 snapshot，后续目录阻塞时此前命中丢失 | 逐目录上报完整快照，父进程保存最近有效快照 | [path-scan.ts:204](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/path-scan.ts#L204) |
+| N8 | P2 | 成立。已有其他命中且 blind 时仍宣称当前入口不在 PATH | 不完整扫描时改为未核验，保留已确认命中事实 | [checks.ts:541](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/checks.ts#L541) |
+| N9 | P2 | 成立。Windows 启动器解析失败回退自身路径，可能伪造双安装结论 | 目标未知单独建模，阻止据此判冲突 | [path-scan.ts:129](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/path-scan.ts#L129) |
+| N10 | P2 | 成立。Windows 脚本 readFile 无大小限制 | stat 后限长读取，并给过大文件未知目标状态 | [path-scan.ts:75](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/path-scan.ts#L75) |
+| N11 | P2 | 成立。写操作风险标记仅覆盖部分 checks 分支 | 逐个建议分支标注并测 nextSteps.risk | [checks.ts:478](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/checks.ts#L478) |
+| N12 | P2 | 成立。权限拒绝建议真实模型调用，却标 read | 改成权限核查；若建议调用须标潜在费用及确认 | [auth.ts:269](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/auth.ts#L269) |
+| N13 | P2 | 条件成立。静态凭证优先来自本地上下文，若注入客户端与其不同会探测另一会话 | 诊断统一以客户端注入为准，来源信息单独记录 | [auth.ts:327](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/auth.ts#L327) |
+| N14 | P2 | 成立。缓存读取异常吞掉并返回 undefined，等同缓存缺失 | 返回 absent/indeterminate/ready 三态 | [client.ts:213](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/core/src/client/client.ts#L213) |
+| N15 | P2 | 成立。目录只校验数组，空值和缺模型标识项可作为成功响应 | 两类目录分别校验行结构，空页按接口总量验证 | [probe.ts:306](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/probe.ts#L306) |
+| N16 | P2 | 成立。workspaceId 空白字符串被保留，可能错误去重 | trim 后判空并用归一化值作键 | [account-model.ts:41](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/account-model.ts#L41) |
+| N17 | P2 | 成立。团队明细非法 total 与缺失 total 混为 undefined | raw 存在但解析失败须 unknown，保留原始证据 | [account.ts:773](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/account.ts#L773) |
+| N18 | P2 | 成立。权益余量与到期时间仅判非空，非法类型可通过 | 检查有限非负数和有效时间 | [account.ts:843](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/account.ts#L843) |
+| N19 | P2 | 成立。限额空页/正总数及无模型标识行仍可通过 | 统一页面结构和总量一致性校验 | [account.ts:925](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/account.ts#L925) |
+| N20 | P2 | 成立。空间首页空而总数正不标 malformed | 空首页且总数正标异常，鉴权与账号复用 | [account-workspace.ts:44](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/account-workspace.ts#L44) |
+| N21 | P2 | 成立。零余量有效期未知进入 unhealthy，却未计入 exhausted | 统一告警及统计口径，未知有效期单列 | [account.ts:552](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/account.ts#L552) |
+| N22 | P2 | 成立。模型限额失败后的 scope 丢失预选鉴权域 | 请求前记录 planned_source，异常时仍输出 attempted_domain | [account.ts:1515](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/account.ts#L1515) |
+| N23 | P2 | 成立。词法软链目标先做存在性判断，父目录软链会使判断失真 | 以原软链路径检验并 realpath 后分类 | [hosts.ts:118](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/hosts.ts#L118) |
+| N24 | P2 | 成立。技能条目 unreadable 落入重装建议 | 优先提示权限排查，避免误改安装 | [hosts.ts:265](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/hosts.ts#L265) |
+| N25 | P3 | 成立。指定单模型未查目录却设置 catalog=1 | catalog=null，catalog_queried=0，target_models=1 | [account.ts:436](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/account.ts#L436) |
+| N26 | P3 | 成立。doctor 与 doctor agent 的结构化提示不保留 config | 各入口均保留显式 config | [emit.ts:40](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/src/commands/doctor/emit.ts#L40) |
+| N27 | P3 | 条件成立。hasCredential console 判断可换票能力，未检测缓存；语义易被误用 | 拆分可换票和已持会话能力，调用点选合适语义 | [client.ts:178](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/core/src/client/client.ts#L178) |
+| N28 | P3 | 成立。测试固定 POSIX 单引号，未指定平台 | 注入 win32/posix 测试参数分别断言 | [doctor-render.test.ts:152](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/tests/doctor-render.test.ts#L152) |
+| N29 | P3 | 成立。空 PATH 测试使用宿主 delimiter，Windows 解释不同 | 限定 POSIX 或显式传 platform:'linux' 与冒号 | [doctor-path-scan.test.ts:354](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/tests/doctor-path-scan.test.ts#L354) |
+| N30 | P3 | 成立。日志集成测试固定单引号，Windows 下输出双引号 | 传平台或按平台生成期望命令 | [doctor-delivery-step.test.ts:259](https://github.com/modelstudioai/cli/blob/483dc478055f8b57b8317f7d73127a3e008c2f8b/packages/commands/tests/doctor-delivery-step.test.ts#L259) |
+
+### 优先修复方案
+
+**一、先修可复制命令与目标选择。** N1–N5、N26 共用一个命令生成入口，接收完整的目标选择信息和 shell 类型。数组先保留原始 argv，再按已知终端逐参数转义。Windows 无法判断用户使用 PowerShell 还是 cmd 时，显示参数化说明，不生成可直接复制执行的危险命令。文本渲染把命令放在单独一行，保留完整字符；宽度不足时允许水平滚动或超宽行。为 monitor、log、doctor 各路由分别验证空间、配置、站点、地域、委托身份和预演参数。特别要防止状态查看在空间 A，建议命令却操作默认空间。
+
+**二、修错误证据泄漏。** N4 中 `redactUrlSecrets` 保留了 `pathname`。错误文本中用户配置的 URL 可能含有路径令牌。把地址归约为 `protocol + // + host`，对无法解析的地址使用固定占位符。不要把原始错误另写入 evidence、日志或结构化字段。用虚构令牌分别覆盖 userinfo、路径、query、hash、percent 编码以及异常 cause 链。
+
+**三、让 PATH 扫描逐目录有界且保留进度。** N6–N10 是一组互相关联的修复。当前父进程总体超时能终止子进程，因此风险是后续目录被跳过以及已发现命中丢失，并非无限挂起主进程。单个目录读取、stat、realpath、脚本头读取需在可终止的工作单元里受目录期限约束。每完成一个目录发送包含 hits、skipped、unexamined、targets 的快照。父进程超时后采用最近快照并把未完成目录列为未知。Windows 启动器解析失败时目标应为未知，不应退回启动器自身路径参与判重。读取脚本只读取有限字节。报告只陈述已确认副本，扫描盲区下不判断当前运行副本不在 PATH。
+
+**四、统一报告证据口径。** N13–N22、N25、N27 涉及凭证、页面和统计。为每个页面先校验根结构、行必需字段与总数关系，再计算状态。严格区分字段缺失与字段非法，未知值不参与已证实的零计数。指定模型时记录拟查询来源，即便请求失败也保留 `attempted_domain`。缓存会话使用三态探针，不能把读取异常折叠成未配置。所有写入或可能计费的建议在生成时声明风险，报告转换只负责透传。
+
+**五、补跨平台测试。** N28–N30 的固定引号和 PATH 分隔符依赖测试运行平台。用显式平台输入分别核对类 Unix 与 Windows 的预期，并默认拒绝未匹配网络请求。主流程修复后还需跑 Windows runner，单靠 macOS/Linux 绿色结果不足以关闭这三项。
+
+### 验证边界
+
+本轮只读核对 GitHub 固定提交的源码与测试，未运行 CLI 仓库测试或真实服务请求。对安全与超时项给出可达代码路径和反例输入，实际影响取决于用户终端、配置、异常响应与文件系统。此文档只在 review-notes 仓库修改，未向 CLI PR 评论或提交。
