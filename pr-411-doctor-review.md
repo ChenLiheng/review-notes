@@ -1,6 +1,6 @@
 # PR #411 · bl doctor 复审与修复方案
 
-> **最新复核** [26dd10cd 的逐项结果、回归与修复建议](#review-26dd10cd) · 28 项已修，2 项部分修复，1 项仍不成立。下方首轮结论保留作对照。
+> **最新复核** [51eaa7de 的 R1–R9 验证与剩余问题](#review-51eaa7de) · 9 个原始反例均已修复，新增跨平台测试仍需调整。[第二轮记录](#review-26dd10cd)及首轮评审保留作对照。
 
 - 日期 2026-12-25（上海时间）。对象 [modelstudioai/cli #411](https://github.com/modelstudioai/cli/pull/411)，状态 Open，未合并。
 - 审查版本 `feat/doctor@9a3f5abd6e8b9b8346978f151232f9827fca579a`，GitHub 返回的目标分支基线 `main@0a2a6dff8f17afd00106ff60ab626567e85f3091`。按 head 核验现象，不把所有问题都归因于此次新增。原评审未给 SHA，行号以表中固定链接为准。
@@ -1054,3 +1054,165 @@ const titles = {
 - [分片 4](https://github.com/modelstudioai/cli/actions/runs/51708194096/job/159845692339) 包含 doctor-report-hygiene（19）。
 
 [工作流配置](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/.github/workflows/ci.yml#L61-L94) 的四个分片都运行在 Ubuntu，未覆盖 R4 的原生 Windows 条件。分片通过与本文局部反例并不矛盾。另从本节提取 R1、R2 建议代码独立执行，验证了无接口、只有 state、只有 snapshot、读取抛错四种状态和空结果超时时的 warn 与不建议安装。
+
+<a id="review-51eaa7de"></a>
+
+## 2026-12-25 第三轮复核 · 51eaa7de
+
+[PR #411](https://github.com/modelstudioai/cli/pull/411) 仍为 Open，目标基线 `main@0a2a6dff8f17afd00106ff60ab626567e85f3091`。本轮核对 [26dd10cd → 51eaa7de 的全部 16 个文件](https://github.com/modelstudioai/cli/compare/26dd10cde31f2aac92f379e435679d392ba4cdf2...51eaa7de0d74d2d230e52abec55ce8f34548a77a)，共 1 个新提交。以下只重新判定第二轮 R1–R9 和相关变化，未重新审计整个仓库。
+
+**原来 9 个具体反例均已修复，未复现上轮 P1。** 但跨平台测试仍有同类问题。建议合并前先修 T1 的 Windows 测试和 T2 的入口判断，再补 T3 的超时计数及 T4 的限额总数校验。T2–T4 在旧版已存在，本轮的新保护或测试没有完全覆盖这些边界。不要把下面的每条观察都当成这次提交引入的回归。
+
+### R1–R9 逐项结果
+
+| 编号 | 判定 | 当前代码、复测结果与覆盖范围 |
+|---|---|---|
+| R1 | 已修 | [client.ts:229](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/core/src/client/client.ts#L229)、[openapi-provider.ts:245](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/core/src/auth/openapi-provider.ts#L245)、[openapi-provider.ts:315](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/core/src/auth/openapi-provider.ts#L315) 改为单向调用 readSigningProbe。对原始和包装后的 provider 各测仅 state、仅 snapshot、仅 peek、均无、读取抛错五种形态，每种检查两个入口，20 条断言通过，未出现递归。另见 T5 中的双来源约束。 |
+| R2 | 已修 | [path-scan.ts:176](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/src/commands/doctor/path-scan.ts#L176)、[path-scan-worker-runtime.ts:44](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/src/commands/doctor/path-scan-worker-runtime.ts#L44) 在真实路径和版本读取前发送枚举快照。[path-scan-child.ts:80](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/src/commands/doctor/path-scan-child.ts#L80) 保存快照，[checks.ts:394](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/src/commands/doctor/checks.ts#L394) 先判断不完整状态。无进度、目录均完成但无终帧、收到快照后超时或异常退出均不建议安装；正常扫描且没有命中才给安装提示。原有的每目录时限仍是软检查。 |
+| R3 | 已修 | [path-scan.ts:73](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/src/commands/doctor/path-scan.ts#L73) 区分不可用和意外 I/O 错误，[path-scan.ts:152](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/src/commands/doctor/path-scan.ts#L152) 允许 macOS 文件系统处理大小写，155 行继续检查后续候选。首个 CMD 是目录时命中 EXE；stat 抛 EIO 时坏目录进入 skipped，后续正常目录仍有命中。 |
+| R4 | 原用例已修 | [doctor-path-scan.test.ts:98](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/tests/doctor-path-scan.test.ts#L98) 为 Linux 和 Windows 分别传入分隔符，完成 /one 后都剩 /two 和 /three。[doctor-probe.test.ts:1006](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/tests/doctor-probe.test.ts#L1006) 不再修改进程平台。**新加的 EIO 测试又使用了冒号，见 T1。** |
+| R5 | 已修 | [openapi-provider.ts:436](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/core/src/auth/openapi-provider.ts#L436) 只将 missing-openapi-pair 归为 absent。分别给 flag、环境变量、配置文件注入半对凭证，均为 indeterminate，即使有模型 Key 仍走 inconclusive。完全缺失时仍可选 apiKey，完整静态凭证选 openapi。[account.ts:1340](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/src/commands/doctor/account.ts#L1340) 同步修正团队套餐的原因。 |
+| R6 | 已修 | [telemetry.ts:364](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/src/commands/shared/telemetry.ts#L364) 直接读取三态。布尔 true 放行，false 提示尚未授权，null 和字符串 "true" 都提示无法核验。每次仅调用一次状态接口。[telemetry.test.ts:388](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/tests/telemetry.test.ts#L388) 补了三条启用命令不得写入的用例。 |
+| R7 | 已修 | [account.ts:488](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/src/commands/doctor/account.ts#L488) 分开缺总数和总数不可比。实读 4 个模型，分组 total=80 或非分组 total=3 均保留原值并提示“模型总数未确认”。非分组 80 显示 4/80，缺失才显示“总数未披露”。 |
+| R8 | 已修 | [status.ts:69](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/src/commands/log/status.ts#L69) 将 activate 单独处理。审计和推理服务关闭各配开关 true/false，四种情况均提示控制台开通并用 log status 复查，无直接 enable。审计就绪、推理已开且开关关闭时仍给 inference enable。 |
+| R9 | 已修 | [account.ts:880](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/src/commands/doctor/account.ts#L880) 先生成双语数量再分别拼接。缺 total 时英文标题为 `at least 1 limit row(s) visible to this key`，中文标题不混入英文数量词。用两种语言构建时，两份 headlineI18n 一致。总数自身的可信度另见 T4。 |
+
+### 本轮仍值得修改的地方
+
+| 编号 | 优先级 | 来源 | 影响 |
+|---|---|---|---|
+| T1 | P2 | 本轮新增测试 | Windows 下新增的三组 EIO 测试会拼错路径，且 access 分支不可达。macOS 新测试假定卷忽略大小写。 |
+| T2 | P2 | 旧逻辑与新增保护未衔接 | 当前入口 realpath 失败时，仍可能无依据地断言运行副本与 PATH 副本不同。 |
+| T3 | P3 | 旧问题未完全清除 | 单个超时目录可计两次，用户会看到比实际目录更多的缺口。 |
+| T4 | P2 | 旧逻辑，本轮测试固化 | 限额列表实读 1 条、total=0 或负值时，仍显示 0 或负数并判 pass。 |
+| T5 | P3 | 有条件的兼容风险 | Client 同时收到 provider 和静态凭证时，探测和实际签名优先级不一致。未发现默认 doctor 入口同时注入二者。 |
+
+#### T1 · 新增测试再次依赖操作系统和卷行为
+
+[doctor-path-scan.test.ts:388](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/tests/doctor-path-scan.test.ts#L388) 把 badDirectory 与 goodDirectory 用冒号拼接后传给 request，默认平台来自第 38 行 process.platform。[path-scan.ts:112](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/src/commands/doctor/path-scan.ts#L112) 的 Windows 路径按分号拆分。用 node:path.win32 和内存文件系统重放，实际只列举一次 `C:\fixture\bad:C:\fixture\good`，没有独立访问 good。改成分号后 stat 和 realpath 两例正确，但 [path-scan.ts:82](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/src/commands/doctor/path-scan.ts#L82) 明确在 Windows 跳过 access，因而 access 的替身不会触发，两个文件都命中。
+
+**建议同时修改分隔符和用例集合。** 在测试文件中导入 delimiter，替换 356 行和 388 行附近的构造。保留 Linux/macOS 的三个分支。
+
+```ts
+import { delimiter, join } from "node:path";
+
+const ioOperations = process.platform === "win32"
+  ? (["stat", "realpath"] as const)
+  : (["stat", "access", "realpath"] as const);
+// 将 test.each 的参数改成 ioOperations。
+// 在原异步用例里使用下面的调用。
+const result = await scanWithError(
+  request([badDirectory, goodDirectory].join(delimiter)),
+  () => {},
+);
+```
+
+另一种写法是始终测三个分支，显式指定 access 用例的逻辑平台为 linux、按冒号拆分，并完整模拟 POSIX 文件操作。不要为了使测试通过，在 Windows 生产扫描中强制执行 X_OK。
+
+[doctor-path-scan.test.ts:399](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/tests/doctor-path-scan.test.ts#L399) 只判断 darwin，却写入 BL 后无条件断言 bl 命中。本机对实际 /bin 只读运行扫描，LS 和 ls 均指向 /bin/ls；模拟大小写敏感卷时，只有 BL 的目录查 bl 正确返回空数组。可用真实卷能力计算预期并为两种语义各补一个独立的模拟用例。
+
+```ts
+// 从 node:fs 导入 existsSync。文件 BL 已由原用例创建并设为可执行。
+const lower = join(root, "bl");
+expect(result.hits).toEqual(existsSync(lower) ? [lower] : []);
+```
+
+另注意 [doctor-path-scan.test.ts:344](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/tests/doctor-path-scan.test.ts#L344) 用真实 symlink 创建断链。在缺少创建符号链接权限的 Windows 环境，夹具本身可能先失败。可用模拟 stat 抛 ENOENT 覆盖断链，保留无需特殊权限的真实目录反例。此项仅为环境风险，未在 Windows 原生复现。
+
+#### T2 · 当前运行入口无法解析时仍会误判副本
+
+本轮 [checks.ts:414](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/src/commands/doctor/checks.ts#L414) 已对 runningTarget 未知时返回保守提示，能覆盖丢失终帧的路径。但 [path-scan.ts:184](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/src/commands/doctor/path-scan.ts#L184) 在入口 realpath 抛错时把原始字符串当成真实目标，正常返回的终帧因此绕过这层判断。用 PATH 命中 /one/bl → /real/bl、入口 /link/bl 的 realpath 抛 EIO 重放，返回 runningTarget=/link/bl，[checks.ts:480](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/src/commands/doctor/checks.ts#L480) 直接比较两个字符串，第 555 行显示“本次执行的副本不在 PATH 上”。两个路径可能是同一个目标，当前证据无法判定。
+
+```ts
+try {
+  result.runningTarget = await realpath(request.entry);
+} catch {
+  // 入口可能是另一个软链接。保留未定义，让 checkPath 停止比较。
+}
+```
+
+保留已有 hits、targets 和版本证据。把 [checks.ts:425](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/src/commands/doctor/checks.ts#L425) 的“扫描中止”改成“未能解析当前运行文件，无法确认是否存在重复安装”，让超时和普通解析失败均适用。验收入口 EIO、断链、两个别名指向同一目标、两个已确认不同的目标。前两种不得提示删除副本，后两种分别按单一和不同安装处理。
+
+#### T3 · 超时目录数随二进制名称数量增加
+
+[path-scan.ts:140](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/src/commands/doctor/path-scan.ts#L140) 的 directoryLoop 标签实际标在 bin 循环上。第 144 行 push 后，第 163 行 continue 会进入下一个 bin。[checks.ts:362](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/src/commands/doctor/checks.ts#L362) 正常传入 bl 和 bailian。用固定时钟让唯一目录 /one 的 readdir 完成时耗时 300 ms，单目录预算 250 ms，总预算 2000 ms。结果 `unexamined=["/one","/one"]`，报告显示“2 个 PATH 目录因超时预算未及检查”。本轮已减少重复进度消息，未修正数组本身。
+
+```ts
+// 将标签放在 bin 循环上，但用 break 结束整组候选。
+// 去掉 timedOut 变量和原来的 if (timedOut) continue directoryLoop。
+bins: for (const bin of request.binNames) {
+  for (const extension of extensions) {
+    if (Date.now() >= dirDeadline) {
+      result.unexamined.push(directory);
+      break bins;
+    }
+    // 保留原有候选匹配、权限检查、去重及命中后的 break。
+  }
+}
+progress(directory);
+```
+
+验收同一目录有 1、2、3 个候选名称时均只记一次，外层继续处理下一目录。上面的修改只纠正计数。[path-scan.ts:137](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/src/commands/doctor/path-scan.ts#L137) 和 154 行仍直接 await，单目录 250 ms 不会抢占正在阻塞的调用。最终停止等待依赖 [path-scan-child.ts:164](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/src/commands/doctor/path-scan-child.ts#L164) 的总预算加 1000 ms。若产品只要求整份扫描有界，建议把单目录预算描述为候选间的检查点。
+
+#### T4 · 双语标题修好了，零总数与实读记录仍冲突
+
+[doctor-account-evidence.test.ts:1001](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/tests/doctor-account-evidence.test.ts#L1001) 新增的三个输入都固定返回一条 quotas，total 分别为 undefined、0、5。第二个输入还会在第 1017 行要求标题写 0 条。[account.ts:880](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/commands/src/commands/doctor/account.ts#L880) 未验证 total 与本页条数的关系，888 行固定 pass。运行原 checkModelLimits 得到以下输出。
+
+| 服务端 total | 本页条数 | 中文标题中的数量 | status |
+|---|---:|---|---|
+| 缺失 | 1 | 至少 1 条 | pass |
+| 0 | 1 | 0 条 | pass |
+| 5 | 1 | 5 条 | pass |
+| -1 | 1 | -1 条 | pass |
+
+这是原有的计数校验问题，双语修复本身有效。建议先核对接口是否把 0 作为“未统计”的哨兵值。不论约定如何，有记录时都不应把 0 或负数展示为精确总数。若协议明确 0 表示未知，将它按缺失处理；否则可以把明显冲突单独标成 inconclusive。
+
+```ts
+// checkModelLimits 在 quotas 已确认是数组之后
+const rawTotal: unknown = response.output?.total;
+const parsed = countValue(rawTotal); // 复用 account.ts 已有函数
+const inconsistent = rawTotal != null &&
+  (parsed === undefined || parsed < quotas.length);
+const safeTotal = inconsistent ? undefined : parsed;
+const count = serverCountLabelText(safeTotal, quotas.length);
+// 保留新版 countEn、countZh 和 evidence 本地化逻辑。
+// 将返回对象中对应字段替换为：
+const verdict = {
+  status: inconsistent ? DoctorStatus.Unknown : DoctorStatus.Pass,
+  reason: inconsistent ? DoctorReason.Inconclusive : null,
+  structured: { total: safeTotal ?? null, rows_read: quotas.length, workspaces },
+};
+```
+
+若选择上述保守方案，在返回对象展开 verdict 并删除旧的 status、reason、structured，避免后写字段覆盖。对冲突输入增加解释，例“服务端总数小于已返回条数，仅展示本页下限”。测试把合法零总数配空数组，另测 0/1、负数、缺失、普通正数。保持两种语言对同一事实的表述一致，禁止只改标题却仍在结构字段里宣称 0 条。
+
+#### T5 · 同时传入两种 OpenAPI 来源时，探测与签名选择不同
+
+[client.ts:79](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/core/src/client/client.ts#L79) 和 84 行允许同时传入 openApiProvider 和 openApiCred。[client.ts:230](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/core/src/client/client.ts#L230) 优先选择静态值，而 [client.ts:240](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/core/src/client/client.ts#L240) 的 requireOpenApi 优先走 provider。以静态值存在、provider 返回 indeterminate 且 getCredential 拒绝的替身运行，探测输出 ready，随后获取签名失败。该条件与 R1 的互递归不同，旧实现已存在。[默认中间件](https://github.com/modelstudioai/cli/blob/51eaa7de0d74d2d230e52abec55ce8f34548a77a/packages/runtime/src/middleware.ts#L520-L544) 的 doctor account 路径使用 provider，未发现默认命令同时传两种来源。按扩展接入的兼容性问题跟踪即可。
+
+```ts
+async probeSigningSnapshot(): Promise<SigningProbe> {
+  const { openApiProvider, openApiCred } = this.deps;
+  if (openApiProvider) return readSigningProbe(openApiProvider);
+  return openApiCred ? { state: "ready", credential: openApiCred } : { state: "absent" };
+}
+```
+
+同步检查 peekCachedOpenApiCredential 的优先级。保留只读探测，不能通过调用 getCredential 验证状态。另一种做法是在构造参数类型上互斥两种来源，需先排查外部调用者。验收只给静态、只给 provider、两者都有但状态冲突、两者都没有。
+
+### 复测范围与交付建议
+
+此轮在 macOS arm64、Node 22.22.3 下按固定 SHA 读取源码，将相关 TypeScript 函数经标准输入交给 Node 执行。真实文件系统只读检查了 /bin 的大小写解析。其他输入根据需要替换了网络、文件系统、IPC、时钟、配置、翻译函数或身份提供器，不访问实际业务账户。Windows 使用显式 platform 及 node:path.win32 模拟，未在原生 Windows、大小写敏感 APFS、真实故障挂载上运行。局部实验不能替代 CLI 全量集成测试。未在 cli 仓库写文件、评论、提交、推送或触发 CI。
+
+**建议代码自检。** 仅在内存中对扫描函数套用 T2 和 T3 的局部修改，同样的入口 EIO 转为“无法确认是否存在重复安装”，单个慢目录只计 1 次。单独验证 T4 片段，缺失/1、0/0、5/1 保持可解释，0/1 和 -1/1 返回 unknown 并显示至少 1 条。T5 片段在双来源冲突时保留 provider 的 indeterminate。没有将这些片段应用到 CLI。
+
+**远端测试。** 只读核对 [本提交的 GitHub Actions](https://github.com/modelstudioai/cli/actions/runs/51712083994) 日志。质量检查及四个测试分片均成功。按四个分片日志合计 13,512 条通过、310 条跳过。此次有改动的 7 个测试文件共 382 条，其中 381 条通过、1 条跳过。
+
+| 远端记录 | 本轮改动涉及的测试文件及日志计数 |
+|---|---|
+| [分片 1](https://github.com/modelstudioai/cli/actions/runs/51712083994/job/159858385458) | doctor-probe 55、doctor-account-evidence 30、doctor-delivery-step 30 |
+| [分片 2](https://github.com/modelstudioai/cli/actions/runs/51712083994/job/159858385630) | openapi-provider 146、telemetry 92、doctor-path-scan 25（含 1 条跳过） |
+| [分片 3](https://github.com/modelstudioai/cli/actions/runs/51712083994/job/159858385615) | 该分片通过，未分配上述 7 个文件 |
+| [分片 4](https://github.com/modelstudioai/cli/actions/runs/51712083994/job/159858385383) | doctor-path-report 4 |
+
+[最终汇总检查](https://github.com/modelstudioai/cli/actions/runs/51712083994/job/159860394824)也已通过。工作流使用 Ubuntu，不能据此排除 T1。建议在 Windows 上运行 doctor-path-scan.test.ts，分别验证 stat、realpath 两组错误注入，在 POSIX 上再覆盖 access。
