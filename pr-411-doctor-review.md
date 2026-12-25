@@ -1,5 +1,7 @@
 # PR #411 · bl doctor 复审与修复方案
 
+> **最新复核** [26dd10cd 的逐项结果、回归与修复建议](#review-26dd10cd) · 28 项已修，2 项部分修复，1 项仍不成立。下方首轮结论保留作对照。
+
 - 日期 2026-12-25（上海时间）。对象 [modelstudioai/cli #411](https://github.com/modelstudioai/cli/pull/411)，状态 Open，未合并。
 - 审查版本 `feat/doctor@9a3f5abd6e8b9b8346978f151232f9827fca579a`，GitHub 返回的目标分支基线 `main@0a2a6dff8f17afd00106ff60ab626567e85f3091`。按 head 核验现象，不把所有问题都归因于此次新增。原评审未给 SHA，行号以表中固定链接为准。
 - 范围为用户列出的 31 项。只读查看 GitHub 文件，在内存中做局部实验。未修改 CLI、提交评审、触发 CI 或调用真实业务服务。
@@ -801,3 +803,254 @@ pnpm exec vp test run packages/commands/tests/e2e/doctor.e2e.test.ts \
 ```
 
 最后补跑新增的 runtime 配置、站点解析、PATH 子进程与平台测试，按仓库 CI 做类型检查和全量回归。逐项比较输出文本、JSON、调用记录、退出码与文件变更。只要未能取得证据，就应能从 reasonCode、completion 或明确的范围说明中看出限制。账号十项顺序以 head 的 ACCOUNT_FIELDS 和 E2E 断言为准，PR 描述中提到的余额、欠款不在该版本的十项内。
+
+<a id="review-26dd10cd"></a>
+
+## 2026-12-25 第二轮复核 · 26dd10cd
+
+[PR #411](https://github.com/modelstudioai/cli/pull/411) 仍为 Open。目标基线 `main@0a2a6dff8f17afd00106ff60ab626567e85f3091` 未变。[本轮增量](https://github.com/modelstudioai/cli/compare/9a3f5abd6e8b9b8346978f151232f9827fca579a...26dd10cde31f2aac92f379e435679d392ba4cdf2) 从 `9a3f5abd` 到 `26dd10cde31f2aac92f379e435679d392ba4cdf2`，前进 1 个提交，共 40 个文件。上文保留首轮历史结论，当前判断以本节为准。
+
+**建议修正后再合并。** 原 31 项中，28 项的原触发条件已处理，19、26 两项部分修复，6 仍不成立。原 P1 的数字码、终端换行、签名错误脱敏、架构与大小写测试已处理。新增问题集中在签名兼容分支、PATH 扫描的异常收尾及平台差异。下表中的“已修”针对原问题，不代表所有相邻分支均验收通过。
+
+### 原问题逐条复核
+
+| 原编号 | 判定 | 新版定位与验证依据 |
+|---|---|---|
+| 01 | 已修 | [probe.ts:160](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/probe.ts#L160) 只对字符串 trim。[account.ts:347](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/account.ts#L347) 的 guarded 在 1357 行包住单个 runner。数字 123 在片段中归一化为空码，无二次异常。保护范围不包括并发前的初始化。 |
+| 02 | 已修 | [render.ts:186](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/render.ts#L186) 对 CR、LF、CRLF 和 Unicode 行分隔符作可见转义。[doctor-render.test.ts:448](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/tests/doctor-render.test.ts#L448) 新增整份文本行数和原始 JSON 检查。 |
+| 03 | 已修 | [client.ts:630](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/core/src/client/client.ts#L630) 对真实签名三字段按长度降序处理，清洗 Code、RequestId、消息及截断前正文。[account.ts:1163](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/account.ts#L1163) 还取签名快照。[client-openapi-success.test.ts:66](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/core/tests/client-openapi-success.test.ts#L66) 覆盖错误上下文。只确认原值回显场景。 |
+| 04 | 已修 | [doctor-probe.test.ts:777](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/tests/doctor-probe.test.ts#L777) 基于可执行文件的架构集合选 mismatch，未知架构不会混入反例。 |
+| 05 | 已修 | [path-scan.ts:118](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/path-scan.ts#L118) 用目录列举的实际拼写访问文件。[doctor-path-scan.test.ts:294](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/tests/doctor-path-scan.test.ts#L294) 在显式 Windows 模式下覆盖混合大小写。另有新平台问题见 R3、R4。 |
+| 06 | 仍不成立 | [doctor-report-hygiene.test.ts:80](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/tests/doctor-report-hygiene.test.ts#L80) 的输入与 101、107、163、175 行断言相符。无需按最初意见更换夹具。 |
+| 07 | 已修 | [openapi-provider.ts:442](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/core/src/auth/openapi-provider.ts#L442) 对缺缓存、不可复用 STS 和读取错误分流。[account-model.ts:64](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/account-model.ts#L64) 的 absent + Key 走 apiKey，indeterminate 不发请求。另见 R1、R5。 |
+| 08 | 已修 | [models.ts:80](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/core/src/console/models.ts#L80) 保留原始有效总数与分组标志。[account.ts:411](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/account.ts#L411) 不再用短页覆盖总数。模拟 4/80 得到 sampled=true。分组页面的展示另见 R7。 |
+| 09 | 已修 | [account.ts:418](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/account.ts#L418) 空集合直接 NoData，440 行按请求集合过滤。混入目录外耗尽行不改变健康结果，空目录的两个额度接口调用均为 0。 |
+| 10 | 已修 | [account.ts:443](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/account.ts#L443) 校验日期，460 行检查全部返回的范围内行，589 行纳入 partial。第四行缺日期时 active 从 4 到 3，pass 变 unknown。未返回的模型不等同于已返回的坏记录。 |
+| 11 | 已修 | [account.ts:1189](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/account.ts#L1189) 统一五分钟窗口，1364 行同步 scope。[account-model.ts:254](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/account-model.ts#L254) 使用左闭右开，[doctor-account-evidence.test.ts:178](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/tests/doctor-account-evidence.test.ts#L178) 比对报告与采样请求。 |
+| 12 | 已修 | [account.ts:1374](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/account.ts#L1374) 按实际 source 写 auth_domain，未请求用中性范围。[account-model.ts:117](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/account-model.ts#L117) 无可识别站点时仅标 planned_source。 |
+| 13 | 已修 | [account-model.ts:150](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/account-model.ts#L150) 账号行先置 workspace=null，再去重。[doctor-account-evidence.test.ts:431](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/tests/doctor-account-evidence.test.ts#L431) 断言账号行和空间行分离。 |
+| 14 | 已修 | [account.ts:1038](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/account.ts#L1038) 未核验时 met=null、verified=false，[doctor-account-evidence.test.ts:98](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/tests/doctor-account-evidence.test.ts#L98) 修正旧断言。 |
+| 15 | 已修 | [delivery-step.ts:21](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/shared/delivery-step.ts#L21) 在判断实例和开关前处理未知开通状态。[account-display.ts:266](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/account-display.ts#L266) 对 verify_service 返回 unknown。 |
+| 16 | 已修 | [delivery-status.ts:110](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/monitor/delivery-status.ts#L110) 改读三态，34 行保留 Unknown，61 行按前置决定是否展示启用命令。写命令的提示遗漏见 R6。 |
+| 17 | 已修 | [status.ts:55](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/log/status.ts#L55) 审计未满足时不会进入推理分支。[account.ts:1016](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/account.ts#L1016) 复用同一建议。对目标服务自身关闭的处理见 R8。 |
+| 18 | 已修 | [create-cli.ts:594](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/runtime/src/create-cli.ts#L594) 放行裸 doctor 的双向错配诊断。[doctor.e2e.test.ts:535](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/tests/e2e/doctor.e2e.test.ts#L535) 同时检查普通命令仍拒绝、无凭证借用。生产模式未向所有在线子命令放宽，符合首轮最小方案。 |
+| 19 | 部分修复 | [path-scan-child.ts:53](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/path-scan-child.ts#L53) 超时终止子进程，[path-scan.ts:156](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/path-scan.ts#L156) 把 realpath 和包版本读取移出父进程。但每目录预算仍不能中断等候，且末段超时丢失结果，见 R2。 |
+| 20 | 已修 | [path-scan.ts:76](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/path-scan.ts#L76) 使用当前身份 X_OK。[doctor-path-scan.test.ts:241](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/tests/doctor-path-scan.test.ts#L241) 新增非 root 的执行位、断链及符号链接覆盖。访问错误分流另见 R3。 |
+| 21 | 已修 | [hosts.ts:259](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/hosts.ts#L259) 和 324 行在空列表前处理目录不可读，[agent.ts:246](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/agent.ts#L246) 使用权限建议，聚合也分宿主处理。 |
+| 22 | 已修 | [emit.ts:26](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/emit.ts#L26) 按四个入口过滤参数，38 行附加 dry-run。[doctor-render.test.ts:131](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/tests/doctor-render.test.ts#L131) 新增回归用例。 |
+| 23 | 已修 | [model-endpoints.ts:130](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/core/src/config/model-endpoints.ts#L130) 复用 workspaceHost，[doctor-probe.test.ts:272](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/tests/doctor-probe.test.ts#L272) 验证预发工作空间走兼容目录。 |
+| 24 | 已修 | [utils.ts:92](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/token-plan/utils.ts#L92) 明确匹配 PRE_MODEL_STUDIO_HOST。此次增量未见对该国内主机的严格解析直接断言，建议补测。 |
+| 25 | 已修 | [local-context.ts:55](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/local-context.ts#L55) 离线只计实际静态令牌，显式在线结果仍优先。离线未检查 OAuth 缓存时，missing 代表本次没有取得会话。 |
+| 26 | 部分修复 | [account.ts:485](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/account.ts#L485) 抽样后缀已拆分，但 855–864 行仍把当前语言的缺总数标签拼进双语标题，见 R9。 |
+| 27 | 已修 | [checks.ts:974](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/checks.ts#L974) 使用 localizedSuggestion 和双语 agentRepairSummary。 |
+| 28 | 已修 | [render.ts:438](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/render.ts#L438) 区分离线、无结论、部分核验与完成。[doctor-render.test.ts:352](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/tests/doctor-render.test.ts#L352) 新增完成度测试。 |
+| 29 | 已修 | [agent-config.ts:694](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/mcp/agent-config.ts#L694) 优先使用传入的 manifestSnapshot，847 行传入 parsed，保留宿主过滤和对象引用。 |
+| 30 | 已修 | [doctor.e2e.test.ts:179](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/tests/e2e/doctor.e2e.test.ts#L179) 清理两组签名、预发开关，190 行补目录、代理、空间隔离。843、890、960、997 行用传输替身。 |
+| 31 | 已修 | [doctor-probe.test.ts:575](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/tests/doctor-probe.test.ts#L575) 逐例清理 binaryOf 登记的目录。 |
+
+### 需要继续处理的问题
+
+下列各项单独标注来源。R2 关联原 19，R9 关联原 26，不重复计为两次原问题。优先级按影响及可达范围评定。
+
+| 编号 | 级别 | 来源 | 现象与建议 |
+|---|---|---|---|
+| R1 | P1 | 新增兼容分支 | 缺快照接口时客户端互递归，出现 RangeError。让状态读取单向委托。 |
+| R2 | P2 | 原 19 的修复引入 | 全部目录报告进度后超时会建议安装。先判断扫描是否完整，再解释空结果。 |
+| R3 | P2 | 扫描重构回归 | 坏候选挡住后续扩展名，I/O 故障被吞，macOS 丢失大小写兼容。恢复原有候选和错误语义。 |
+| R4 | P2 | 新增测试 | Windows 下 PATH 测试用冒号拼路径，期望与实际拆分不同。用目标平台分隔符。 |
+| R5 | P2 | 新增状态分类 | 静态签名配置不完整也按缺失处理，有 Key 时会切域。区分未配置与配置错误。 |
+| R6 | P2 | 相邻旧行为未修透 | 启用命令的未知授权分支不可达。直接调用三态读取器。 |
+| R7 | P3 | 新增展示不一致 | 有分组总数时英文证据仍声称服务未提供总数。区分单位不明与未返回。 |
+| R8 | P2 | 新的建议路径 | 审计服务关闭、开关已开时仍给启用命令。按日志命令的实际能力给建议。 |
+| R9 | P3 | 原 26 遗留 | 限额总数缺失时报告另一语言仍混排。复用双语计数函数。 |
+
+#### R1 · 签名探测的兼容路径递归
+
+[client.ts:228](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/core/src/client/client.ts#L228) 在 provider 缺少 probeSigningSnapshot 时调用 this.probeSigningState，后者在 242 行又调用 this.probeSigningSnapshot。[aliyun-types.ts:80](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/core/src/auth/aliyun-types.ts#L80) 两个方法都可选。用只实现 `probeSigningState: async () => "ready"` 的替身直接注入 Client，运行这两个原方法，Node 输出 `RangeError: Maximum call stack size exceeded`，之后 catch 将结果降成 indeterminate。**观察到栈溢出诊断和错误状态，未观察到整个 CLI 必然崩溃。** 当前内置 doctor 路径经 runtime/middleware.ts:520–524 包装，正常具备 snapshot，因此影响集中在扩展、旧实现与测试替身。
+
+另一个表现是 [openapi-provider.ts:303](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/core/src/auth/openapi-provider.ts#L303) 包装器会对旧 provider 直接返回 absent，忽略其已实现的状态读取器。建议提取一个共享函数给 Client 和包装器，确保任何路径最多调用一次底层方法，完全不支持探测时保守返回 indeterminate。无 provider 与无本地静态凭证仍可判断为 absent。
+
+```ts
+async function readSigningProbe(p: OpenApiCredentialProvider): Promise<SigningProbe> {
+  try {
+    if (p.probeSigningSnapshot) return await p.probeSigningSnapshot();
+    if (p.probeSigningState) return { state: await p.probeSigningState() };
+    if (p.peekCachedOpenApiCredential) {
+      const credential = await p.peekCachedOpenApiCredential();
+      return credential ? { state: "ready", credential } : { state: "absent" };
+    }
+  } catch {
+    return { state: "indeterminate" };
+  }
+  return { state: "indeterminate" };
+}
+```
+
+Client 内有 provider 时调用上面的函数，无 provider 时走 openApiCred 或 absent，与 requireOpenApi 的优先级一致。包装器的两个方法都对**原始** provider 调用此函数，禁止把包装器本身传回。验收直接注入和经 bindOpenApiConsoleCredentials 各跑一轮，覆盖只有 state、只有 snapshot、只有 peek、三者皆无、读取抛错，检查返回值、调用次数和 stderr。不得调用可能刷新的 getCredential。
+
+#### R2 · 版本读取超时导致误报未安装
+
+[path-scan.ts:144](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/path-scan.ts#L144) 的 directory 消息只传目录名。全部目录遍历后才在 156–163 行读取当前真实路径和版本。此时任一操作卡住，[path-scan-child.ts:13](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/path-scan-child.ts#L13) 清空 hits、skipped 和 targets，又排除所有 completed，留下 `versionsComplete=false`、三个空数组。[checks.ts:374](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/checks.ts#L374) 的 blind 只看 skipped/unexamined，416 行先返回未找到，直到 444 行才处理版本缺口。
+
+**已复现。** 用 EventEmitter 模拟子进程，依次给 /one 和 /two 发送 directory 消息，之后不发 result。原 supervisePathScan 等待 10 ms 后，把结果交给原 checkPath，输出“PATH 上未找到 bl”，建议“请安装发布包”。现有 [doctor-path-scan.test.ts:97](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/tests/doctor-path-scan.test.ts#L97) 只模拟完成一个目录，[doctor.e2e.test.ts:298](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/tests/e2e/doctor.e2e.test.ts#L298) 模拟完全无进度，均未覆盖最后阶段。
+
+最小修复是在 checkPath 的两个空命中分支之前加以下判断，不要把未完整传回的状态描述为未安装。
+
+```ts
+if (uniqueHits.length === 0 && !scan.versionsComplete) {
+  return {
+    ...base, status: DoctorStatus.Warn, reason: null, headline,
+    evidence: [...(blind ?? []), localize({
+      "en-US": "The PATH scan did not return a complete result.",
+      "zh-CN": "PATH 扫描未返回完整结果，无法确认安装情况。",
+    })],
+    ...localizedSuggestion(localize, {
+      "en-US": "Check slow PATH entries and retry.",
+      "zh-CN": "请检查响应缓慢的 PATH 目录后重试。",
+    }),
+  };
+}
+```
+
+长期方案是在版本读取前发送一次包含已验证 hits、targets、skipped、unexamined 的完整枚举快照。父进程校验并保存，超时优先恢复该快照，runningTarget 未知时不判重复安装。[path-scan.ts:116](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/path-scan.ts#L116) 的 readdir 和 132 行的候选读取仍直接 await，250 ms 只是事后检查，父进程的实际定时器为 2000 + 1000 ms。若每目录需要硬上限，超时后终止该 worker 并用剩余总预算从下一目录继续，或明确只承诺总时限。另将 119 行的循环标签移至外层目录循环，避免 123 行和 144 行重复报告同一目录。验收最后一个目录后阻塞、首目录阻塞、半途退出、正常无安装四种输入，只有最后一种可建议安装。
+
+#### R3 · PATH 候选选择和读取失败的三处回归
+
+对照 [旧 checks.ts:254–277](https://github.com/modelstudioai/cli/blob/9a3f5abd6e8b9b8346978f151232f9827fca579a/packages/commands/src/commands/doctor/checks.ts#L254-L277) 和 [path-scan.ts:72](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/path-scan.ts#L72)、[path-scan.ts:126](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/path-scan.ts#L126)。本轮用真实扫描循环搭配内存文件系统替身验证了以下三条路径，未在原生 Windows 或不同格式的 macOS 卷上运行。
+
+| 模拟输入 | 旧逻辑 | 新逻辑输出 |
+|---|---|---|
+| PATHEXT=.CMD;.EXE，bl.CMD 是目录，bl.EXE 为普通文件 | 第一项 missing，继续找 EXE | target=null 后仍 break，hits=[] |
+| darwin，列举为 BL，按 bl 访问可成功 | 允许向文件系统确认 | exact.has("bl") 失败，未尝试 stat |
+| 候选 stat 抛 EIO | stalled 计入 skipped | catch 返回 null，hits 和 skipped 均为空，versionsComplete=true |
+
+修复时只把确定的缺失、断链、非普通文件及无执行权限归为不可用。其他 I/O 错误交给外层 catch，将目录列为未完整检查。macOS 应交由文件系统解析原始名称，避免在大小写敏感卷上反向误报。
+
+```ts
+// executableTarget 的最外层 catch。建议另将 access 的 EACCES
+// 放在 access 自己的 catch 里处理，以区分 stat 阶段的目录访问失败。
+const code = (error as NodeJS.ErrnoException).code;
+if (code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP") return null;
+throw error;
+```
+
+```ts
+// 调用处，沿用现有的 Windows byName 和扩展名次序
+if (candidate === undefined) continue;
+if (!windows && request.platform !== "darwin" && !exact.has(candidate)) continue;
+const hit = join(directory, candidate);
+const target = await executableTarget(hit, request.platform);
+if (target === null) continue;
+if (!seen.has(target)) {
+  seen.add(target);
+  result.hits.push(hit);
+  result.targets[hit] = target;
+}
+break;
+```
+
+以上两段分别替换不同位置。保留 [path-scan.ts:76](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/path-scan.ts#L76) 的 X_OK，若访问被拒绝应在 access 局部返回 null。命中已见过的真实目标也要 break，因为已经找到该目录的优先候选。给 [doctor-path-scan.test.ts:294](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/tests/doctor-path-scan.test.ts#L294) 增加首项是目录或断链的反例，并测 EIO 时其他目录仍有命中但报告不能为完全通过。
+
+#### R4 · 新增超时测试仍有 Windows 固定失败条件
+
+[doctor-path-scan.test.ts:34](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/tests/doctor-path-scan.test.ts#L34) 的 request 默认读取 process.platform，第 99 行固定传 `"/one:/two:/three"`，期望完成 /one 后仅余 /two、/three。[path-scan-child.ts:18](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/path-scan-child.ts#L18) 在 Windows 用分号拆分。实际对 fallbackResult 传入 win32 得到 `["/one:/two:/three"]`。本例独立于磁盘和大小写，Ubuntu CI 通过也不能证明 Windows 断言成立。
+
+```ts
+// 在原测试中替换 request 的构造，或显式参数化两个平台
+const dirs = ["/one", "/two", "/three"];
+const requestPath = dirs.join(process.platform === "win32" ? ";" : ":");
+const pending = supervisePathScan(startChild(child), request(requestPath), 10);
+```
+
+建议再把 platform 显式设为 linux、win32 各跑一次，输入和分隔符从同一参数派生。第 5 项涉及的旧测试已解决大小写问题，但 [doctor-probe.test.ts:1010](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/tests/doctor-probe.test.ts#L1010) 还全局修改 process.platform，已有 in-process 扫描入口可直接传平台，建议去掉全局改写。
+
+#### R5 · 静态凭证的缺失和配置错误未区分
+
+[openapi-provider.ts:417](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/core/src/auth/openapi-provider.ts#L417) 捕获任意 CredentialError 就返回 absent，而 [resolver.ts:176–202](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/core/src/auth/resolver.ts#L176-L202) 区分 missing-openapi-pair 和 incomplete-openapi-flag/env/config。仅设置虚构的 BAILIAN_ACCESS_KEY_ID 后，原解析器抛出 incomplete-openapi-env，实测 readCachedSigner 与 limitRoute 在有模型 Key 时选择 apiKey。结果可能仍是有效的模型域证据，[account.ts:1374](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/account.ts#L1374) 会标注来源；问题是配置错误失去诊断机会。旧版 hasCredential 也会吞掉凭证异常，因此这里按**新状态接口的缺口**处理，不声称这种回退必然是首次出现。
+
+```ts
+// readCachedSigner 的静态分支
+return {
+  state: error instanceof CredentialError && error.reason === "missing-openapi-pair"
+    ? "absent" : "indeterminate",
+};
+```
+
+[account.ts:1165](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/account.ts#L1165) 还把签名状态收窄到 canOpenApi，1326 行对损坏缓存和无凭证给同一个 skippedOpenApi。建议保留三态至 team_plan，indeterminate 返回 unknown/inconclusive 和“无法核实签名配置”，absent 才显示缺凭证。若产品明确允许静态半配置时改用模型 Key，也应保留配置异常提示。验收完全缺失、只给 ID、只给 secret、缓存过期、损坏和有效组合，分别断言 route、请求次数与原因码。
+
+#### R6 · 启用命令里授权未知的提示不可达
+
+[telemetry.ts:340](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/shared/telemetry.ts#L340) 的 readSlrState 正确保留 null，但 349 行的 getTelemetrySlrAuthorized 通过 `=== true` 将其变成 false。364 行 requireTelemetrySlrAuthorized 使用了后者，因此 369、373、380、384 行的 null 分支都无法进入。用返回 null 的替身运行得到“遥测投递所需的服务关联角色（SLR）尚未授权”。旧版也会误报，这轮新增了未知文案但未接通。状态查询的原第 16 项已修，写命令依然会停止执行，未发现绕过授权。
+
+```diff
+- const authorized = await getTelemetrySlrAuthorized(client, slrType, workspaceId);
++ const authorized = await readSlrState(client, slrType, workspaceId);
+  if (authorized === true) return;
+```
+
+保留其他调用方的布尔 API。增加 require 函数和 monitor/log enable 层测试。null 或非布尔值提示核实，false 提示授权，两者都不得创建角色、开通服务或修改开关。[doctor-delivery-step.test.ts:63](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/tests/doctor-delivery-step.test.ts#L63) 现有测试只验证读取器。
+
+#### R7 · 分组目录的总数已经取得，证据仍说未披露
+
+[models.ts:94](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/core/src/console/models.ts#L94) 展开 items 时设置 grouped=true，[account.ts:412](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/account.ts#L412) 随后谨慎地把模型分母置 null。这一处理合理。但 [account.ts:475](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/account.ts#L475) 据此一律写“总数未披露”。将 total=80 和一组含 4 个模型的 items 传入原 fetchModelList 与 checkFreeTier，实测 catalog_reported_total=80，证据却是“查询模型数 4（目录抽样，总数未披露）”。给定总数可能属于分组，也可能因小于实读量而不可用，不能直接当模型数，也不能说完全没有返回。
+
+```ts
+// sampleEvidence 中 catalogTotal === null 的分支
+const unknownSize = reportedTotal === null
+  ? { "en-US": " (catalog sample; total not reported)",
+      "zh-CN": "（目录抽样，总数未披露）" }
+  : { "en-US": " (catalog sample; model count not confirmed)",
+      "zh-CN": "（目录抽样，模型总数未确认）" };
+// 用 localize(unknownSize) 替换当前固定的未披露文案
+```
+
+建议对无 total、分组 total、total 小于实读、可比较短页四种情况同时检查 evidence、headline、catalog_reported_total 和 sampled。不要为修文本把 80 强填为模型总数。
+
+#### R8 · 日志建议把开通服务等同于启用投递
+
+[status.ts:69](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/log/status.ts#L69) 将 activate、provision、enable_switch 一律映射到日志 enable。模拟授权 true，审计 openStatus=false、instanceStatus=Ready、auditSwitch=true，推理也已开，实际建议仍含 `bl log audit enable`。旧版两个开关为 true 时没有这条建议。更常见的情形是服务未开且实例状态缺失，此时也生成同一命令。
+
+对照 [log/shared.ts:325–356](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/log/shared.ts#L325-L356)，该命令只在实例 NotExist 时初始化存储，随后提交开关，未见与 [monitor/delivery-enable.ts:126](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/monitor/delivery-enable.ts#L126) 等价的明确开通步骤。可以确定建议和本地命令动作不完全对应，未用真实服务验证后台是否隐式开通。
+
+建议对日志单独处理 activate，给出核实或开通目标服务、再执行 log status 的指引。只在确认服务已开且缺实例或开关未开时给对应 enable。不要改动 monitor 的启用能力。
+
+```ts
+const actionable = next.step === "provision" || next.step === "enable_switch";
+const command = formatCommand(identity,
+  actionable ? "log " + next.target + " enable" : "log status");
+```
+
+验收审计关闭与推理关闭分别搭配开关 true/false，断言无直接 enable；审计就绪且推理开关关闭时仍给 inference enable。若平台确认 init store 可开通服务，应按可调用该接口的确切实例状态放宽。
+
+#### R9 · 限额缺总数的双语问题仍可复现
+
+[account.ts:855](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/account.ts#L855) 在无 --model 的 checkModelLimits 中提前调用 serverCountLabel。模拟中文环境和 `{output:{quotas:[{model:"m"}]}}`，原函数产生英文标题 `至少 1 limit row(s) visible to this key`。免费额度的两个抽样后缀已拆开，不需要重改。用 [counting.ts:13](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/packages/commands/src/commands/doctor/counting.ts#L13) 的现成函数替换该处，保留 team_plan 当前语言证据所需的旧 import。
+
+```ts
+const count = serverCountLabelText(countValue(response.output?.total), quotas.length);
+const total = localize(count); // 仅供当前语言的 evidence
+const en = typeof count === "string" ? count : count["en-US"];
+const zh = typeof count === "string" ? count : count["zh-CN"];
+const titles = {
+  "en-US": en + " limit row(s) visible to this key",
+  "zh-CN": "当前 Key 可见限流记录 " + zh + " 条",
+};
+// 原 862–865 行改为 ...localizedHeadline(localize, titles),
+```
+
+验收无总数、0 和正整数三组，各用两种语言构建报告，断言 conclusion 两栏在切换当前语言前后保持一致。
+
+### 验证边界与复测建议
+
+本轮读取了增量文件、相关调用方、旧实现和测试。用 Node 22.22.3 的 TypeScript 类型擦除能力，经标准输入运行固定 SHA 中的局部方法。实验覆盖 R1 的直接注入、R2 的模拟 IPC 超时与原 checkPath、R3 的扫描循环、R4 的分隔符、R5 的异常分类、R6 的授权提示、R7 的分组元数据、R8 的建议生成、R9 的中英文标题，以及数字码、转义、虚构签名值、目录外记录、空目录和第四行缺日期。模拟部分包括文件系统、网络响应、凭证提供器、IPC、翻译及命令格式化。没有执行外部 CLI 仓库中的构建或全套测试，未验证原生 Windows、真实故障挂载、实际发布二进制和线上服务。文中建议代码未应用到 CLI。
+
+建议先补 R1–R4 的失败用例，再做 R5–R9。除首轮测试清单外，新增的 `doctor-path-scan.test.ts` 和 `doctor-delivery-step.test.ts` 应一并运行。对 PATH 最少覆盖无进度、部分进度、全部进度无终帧、正常空结果四个阶段。对签名兼容至少覆盖直接 Client、包装 provider 两种接入。
+
+**远端验证。** 只读查看 [GitHub Actions #51708194096](https://github.com/modelstudioai/cli/actions/runs/51708194096) 已有记录，没有触发或重跑。lint、类型检查、构建、4 个测试分片及[最终汇总检查](https://github.com/modelstudioai/cli/actions/runs/51708194096/job/159848567777)均通过。按分片日志核对了以下相关测试文件，括号为该文件报告的用例数。
+
+- [分片 1](https://github.com/modelstudioai/cli/actions/runs/51708194096/job/159845692248) 包含 doctor-probe（55）、doctor-account-evidence（24）、doctor-delivery-step（22）、doctor-model-samples（6）、doctor-mcp-registration（5）。
+- [分片 2](https://github.com/modelstudioai/cli/actions/runs/51708194096/job/159845692220) 包含 doctor-path-scan（16）。
+- [分片 3](https://github.com/modelstudioai/cli/actions/runs/51708194096/job/159845692278) 包含 doctor.e2e（29）、doctor-ask.e2e（24）、doctor-render（21）、doctor-account-display（14）。
+- [分片 4](https://github.com/modelstudioai/cli/actions/runs/51708194096/job/159845692339) 包含 doctor-report-hygiene（19）。
+
+[工作流配置](https://github.com/modelstudioai/cli/blob/26dd10cde31f2aac92f379e435679d392ba4cdf2/.github/workflows/ci.yml#L61-L94) 的四个分片都运行在 Ubuntu，未覆盖 R4 的原生 Windows 条件。分片通过与本文局部反例并不矛盾。另从本节提取 R1、R2 建议代码独立执行，验证了无接口、只有 state、只有 snapshot、读取抛错四种状态和空结果超时时的 warn 与不建议安装。
