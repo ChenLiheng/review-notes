@@ -1,5 +1,7 @@
 # PR #442 · 产物交付复审
 
+> 最新补充：文末记录 `2541fcaae3` 三个保存风险的实测评估，以及限定三个生产文件的最小修复 diff、完整回归代码与验证结果；此前复审保留各自版本基线。
+
 - 日期：2026-12-29（上海时间）
 - 对象：[modelstudioai/cli #442](https://github.com/modelstudioai/cli/pull/442)
 - 本轮 head：`1e2dd27184cc87afb9f56860f79024b01b2fbf0d`
@@ -463,3 +465,436 @@ return { index, artifact, failedTranslationOnly };
 - 对照 main 检查了 `packages/cli/src/commands.ts`、`packages/commands/src/index.ts`、任务路由、视频和任务交付代码、模型激活提示、运行时输出以及包清单。`task get`、`task download` 的注册保留；工作区、锁文件和包清单与这次基线一致。相关代码的 `git diff --check` 通过。
 - 本机 Node.js `22.22.3`，用锁定版本 pnpm `10.33.2` 安装到本地临时克隆。`vp check` 返回 0（0 error、34 warning）；4 个定向测试文件共 204 个测试通过，覆盖任务解析、音频输出、交付 E2E 和模型激活。head 对应的 GitHub CI 显示 success。没有跑完整测试套件，也没有调用真实模型服务。
 - 仅读取第三方仓库及在本机临时克隆运行测试。没有修改、评论或推送第三方仓库。审查结论只写入 review-notes 的本文件。
+
+## 追加评估：2541fcaae3 的三个保存风险（2026-12-29）
+
+- 对象：`modelstudioai/cli#442`，head `2541fcaae388d43e05726d080b792643857bd858`，base `69184230016bc877f1d9f8cfd428adda5232a0e4`。
+- 范围：只核实用户转述的路径、前缀和流完整性三个场景，不代表重新完成整份 PR 的全量审查；前文 `1e2dd271` 的结论是历史快照。
+- 结论：三个场景均在当前 head 经本地 CLI fixture 复现，均有修复价值。建议图片路径、音频完整性列为 P1，语音前缀碰撞列为 P2。P1 是按静默误覆盖/数据损坏后果与合并优先级判断，不表示触发频率高，也不是已证明的远程安全漏洞。建议三项都在合并前修复，至少前两项 P1 不留到发布后。
+
+| 项目 | 级别 | 是否必要 | 触发条件 | 已观察结果 |
+| --- | --- | --- | --- | --- |
+| E1 图片路径解释不一致 | P1，低频但跨目录误覆盖 | `--out-dir` 中有目录符号链接后接 `..`，且 `--force --out-prefix` | 命令退出 0，错误目录下已有同名文件被替换，预期目录文件未变 |
+| E2 语音前缀碰撞 | P2，应修复 | 不同 `--out-prefix` 以单点结尾，同一目录/格式，并使用 `--force` | alpha. 与 beta. 都写 artifact.wav，后一次覆盖前一次，均退出 0 |
+| E3 坏数据帧后仍发布部分音频 | P1，数据完整性 | 已收有效音频，随后普通 SSE data 含坏 JSON，最后出现 `[DONE]` | 命令退出 0 并报告 audio_saved，已有音频被只有已接收片段的新 WAV 替换 |
+
+### E1：图片路径风险不是依赖并发攻击的 TOCTOU 猜测
+
+**位置：** [image/deliver-shared.ts:154–162](https://github.com/modelstudioai/cli/blob/2541fcaae388d43e05726d080b792643857bd858/packages/commands/src/commands/image/deliver-shared.ts#L154)。
+
+目录预检通过 runtime 的路径遍历逻辑处理符号链接与 `..`，符合“先跟随目录符号链接，再取其父目录”的文件系统语义；生成文件路径时却使用 `path.join(directory, filename)`，会先做词法归一化，把 `link/..` 折叠掉。两者可能对应两个完全不同的目录。
+
+最小目录布局如下，所有文件和链接均位于本地测试临时目录，无外部目录写入：
+
+```text
+root/
+  link -> root/other/deep
+  other/deep/
+  other/out/fixed.png    内容 intended-old
+  out/fixed.png          内容 unintended-old
+```
+
+通过模拟图片服务执行 `image generate --out-dir root/link/../out --out-prefix fixed --force`：按文件系统解析，用户路径指向 `root/other/out`；实际交付却写入 `root/out/fixed.png`。复现后 intended-old 保持不变，unintended-old 变为 replacement，退出码为 0。
+
+**为什么 ledger 没挡住。** 强制命名分支在目录预检之后，还对 `imageDestPaths` 生成的文件路径做显式预检。这时路径已被 join 改写，显式文件身份记录的是错误目录中的文件，发布时匹配的也是这个文件。因此不是“发布模块完全没有检查”，而是路径计划已经偏离用户指定目标，后续身份验证无法发现这一语义偏差。原子替换只能保证单个已选目标的发布过程，不能证明目标选对了。
+
+**严重程度与边界。** 单独使用符号链接、普通 `a/../b` 不足以触发；需要符号链接目标的父目录与词法父目录不同。已复现的误覆盖还要求 force、明确前缀、错误目录已有同名文件。没有使用任何并发目录替换，也不需要其他用户篡改目录，所以不能归入此前“目录是否需抵御恶意并发替换”的待定信任边界。发生后是用户未指定目录中的数据丢失，建议作为合并阻塞项处理。
+
+**建议修复。** 让目录预检返回可供后续分配使用的解析路径，把它固定在 ImageDeliveryPlan；文件名拼接必须基于这一已解析目录，不再从原始 flags/settings 重新 resolve/join。保留原始祖先身份检查，不能仅新增一次 realpath 后丢掉 ledger。审查 `speech generate` 的相同 force 路径构造和其他自动分配调用方，统一解决路径解释；本轮只实测图片入口，未声称其他入口均已复现。回归需同时验证预期目录写入、其他目录旧文件不变，以及既有 symlink retarget/目标身份变化保护仍然有效。
+
+### E2：语音前缀碰撞是可复现的命名缺陷，范围较窄
+
+**位置：** [speech/generate.ts:537](https://github.com/modelstudioai/cli/blob/2541fcaae388d43e05726d080b792643857bd858/packages/commands/src/commands/speech/generate.ts#L537)。
+
+`safeOutPrefix` 允许 `alpha.`；拼接格式后成为 `alpha..wav`。`safeArtifactFileName` 将包含 `..` 的名字视为危险值，回退为 `artifact.wav`。`beta.` 也走相同回退；显式前缀+force 分支不做唯一名称分配，因此两个不同的有效输入前缀静默指向同一个输出文件。
+
+**复现。** 在同一临时输出目录，以 `alpha.` 和 `beta.` 各执行一次 speech generate，均带 force，模拟服务先后返回 first/second 字节。两次均成功，目标都为 artifact.wav，最后内容为 second。
+
+**严重程度与边界。** 需要单点结尾前缀、同一格式和目录，以及 force；没有 force 时唯一名称分配会避免直接覆盖，但仍存在前缀失真。不是任意两个正常前缀都冲突，也没有跨目录写入，所以评为 P2。用户用 force 授权替换“自己指定名字的文件”，并不意味着授权把不同名字偷偷统一成 artifact 再相互覆盖。
+
+**建议修复。** 最小且清晰的补丁是在 speech generate 的前缀校验阶段拒绝尾点，并在 POST 前返回 USAGE，中英文提示给出有效前缀；这是兼容性变化，应说明。若选择保留原名，需统一前缀+扩展名的构建和最终唯一命名规则，不能仅替换一处 helper：下游 `uniquePath` 还会再次调用 `safeArtifactFileName`，仍可能把双点名字折回 artifact。不要简单去掉末尾点，否则 `alpha` 与 `alpha.` 又会成为未说明的别名。回归覆盖两种不同尾点前缀、force/no-force、wav/mp3/pcm，错误输入确认零 POST、零覆盖。
+
+### E3：音频完整性保护存在坏 JSON 的遗漏分支
+
+**位置：** [omni/chat.ts:664–665](https://github.com/modelstudioai/cli/blob/2541fcaae388d43e05726d080b792643857bd858/packages/commands/src/commands/omni/chat.ts#L664)，以及 [shared/model-stream.ts:53](https://github.com/modelstudioai/cli/blob/2541fcaae388d43e05726d080b792643857bd858/packages/commands/src/commands/shared/model-stream.ts#L53)。
+
+并非所有解析失败都会触发：显式 `event: error`、业务错误、非法 Base64 已有失败处理。遗漏的是**普通 data 事件的 JSON 无法解析**：共享解析器返回 undefined，omni 无条件 continue，未设置 audioFailure。后来 `[DONE]` 将流视为完整，先前积累的音频即被封装为 WAV 并发布。结束标记只能表示服务器结束发送，不能证明客户端没有丢弃中间帧。
+
+**复现输入：** 一个含文本 kept text 和音频 AQID 的合法 data 帧、一个 `data: {broken-json` 帧、最后 `[DONE]`。目标文件预先写 previous-audio，并使用 `--audio-out ... --force`。结果退出 0、返回 kept text 与 audio_saved，目标文件被 WAV 替换，WAV payload 只有三个字节 `[1,2,3]`。测试字节只是协议 fixture，不是生成或下载的音乐内容。
+
+**严重程度与边界。** 需要异常数据帧与随后有效结束标记同时出现；正常服务响应不受影响。没有 force 时通常不会覆盖预检已存在的文件，但仍会把部分输出标记成功；有 force 时会破坏原先完整文件。此分支与 PR 已承诺的“不完整音频不发布、保留文本”直接矛盾，建议 P1、合并前修复。原子发布能避免半写入，但不能阻止把逻辑上残缺的内容完整地替换到旧文件上。
+
+**建议修复。** 给解析器提供显式的解析结果或仅音频路径使用的严格模式，区分“可忽略的协议事件”和“坏 data 帧”。omni 音频模式对坏数据帧调用 rememberAudioFailure，失败状态不可被后续 stop/DONE 清除；继续尽可能保留后续可解析文本，最终输出文本但不发布音频、不返回 audio_saved，并非零退出。不要未经调用方回归就把共享解析器对所有文本流改成遇到任何非 JSON 都抛错；协议允许的注释/心跳与坏媒体数据必须区分。回归使用“好音频 → 坏 JSON → 好文本/好音频 → DONE”，确认旧文件逐字节不变、文本保留、没有成功路径或临时产物泄漏。
+
+### 附带建议：目录搜索权限
+
+`runtime/utils/download.ts` 的 isWritableDirectory 当前只检查 W_OK。对 POSIX 目录，创建/访问子项通常还需要搜索权限 X_OK，增加 W_OK | X_OK 检查有价值，尤其应在付费请求前尽早发现静态权限错误。但本轮未复现 ACL/权限场景，也未验证 Windows 语义；这不属于以上三个已证实的误覆盖问题。建议按 P2 的预检完善项排期，可不阻塞这三项修复。即便加上 X_OK，也不能保证请求期间权限不变或磁盘不满，发布阶段错误处理仍须保留。
+
+### 本轮验证证据
+
+- 在临时克隆现有 `delivery-review.e2e.test.ts` 中临时追加三个复现用例，复用隔离 runner 和本地 HTTP server；没有访问真实模型服务，也没有外部付费请求。
+- 命令：`vp test packages/commands/tests/e2e/delivery-review.e2e.test.ts -t 'review assessment reproduction' --maxWorkers=1`。
+- 结果：3 passed、90 因名称过滤未执行，runner 总耗时 2.59s。这里 passed 表示**三个坏行为按复现断言发生**，不是修复后通过。没有重跑原有 90 项或整个项目套件。
+- 临时测试改动已还原，临时脚本已删除，第三方克隆工作区干净。没有修改第三方生产代码、评论、提交 review 或推送。
+- 本次只做评估并追加到此文档；未将文档提交或推送。
+
+## E1–E3 最小修复方案与代码（按用户要求收敛）
+
+**适用基线：`2541fcaae388d43e05726d080b792643857bd858`。** 本节针对最近确认的三个保存问题，作为前一节修复建议的具体实现。此前关于其他版本的重构建议不纳入本次补丁。
+
+生产代码仅修改 `image/deliver-shared.ts`、`speech/generate.ts`、`omni/chat.ts` 三个文件；不修改共享 SSE 解析器、通用文件名清理函数、ledger 类型、publishFile 或 CLI 公共接口。目录搜索权限 X_OK、其他命令的路径统一、全面流 schema 校验均不搭车处理。
+
+补丁已在**本地临时克隆**中应用并做离线验证，验证后还原；没有修改第三方远端。测试降低了引入回归的风险，但不等于可以保证所有平台、服务响应和竞争时序均无问题。
+
+### M1. E1 图片路径：复用已经遍历过的目录，保留祖先身份
+
+最小修改点放在 `prepareImageDelivery` 内部，紧接 `preflightDeliveryDirectory` 之后，而不是改运行时路径算法或重写 `imageDestPaths`。
+
+该函数刚创建一个空 ledger，随后恰好调用一次目录预检。此时 `ledger.directories[0]` 就是这次预检的目录记录，尚未登记任何文件。利用其中已有的 `ancestor.lexical` 和 `ancestor.missing` 重建经过路径遍历的目录，存入 `plan.outDir`；同时更新这条目录记录的匹配路径。后续预检确定文件名、正常分配、额外图片分配都已经使用 `plan.outDir`，无需在多个路径分支重复修复。
+
+需要同时保留的细节：
+
+- **使用 ancestor.lexical + missing，而不是原始 flags.outDir。** runtime 已在处理 `..` 时依据真实目录遍历，不会再次出现 `link/..` 被 join 词法折叠的问题。
+- **这里不是直接把整个目录替换成 ancestor.real。** 普通、不带 `..` 的目录符号链接仍可能留在 lexical 中。保留它及原始 ancestor 对象，可以继续发现链接在请求期间被改指向；直接丢弃它可能削弱已有的变更检测。
+- **同步修改 directory 匹配键。** 只改 plan.outDir、不改 ledger 中用于匹配的目录路径，非 force 分支可能找不到原目录记录，从而丢失预检保护。
+- **不重建 ancestor、不重新预检目录。** dev/ino/real/missing/created 等身份保持原对象；不是在请求后接受一个新的目标身份。
+- **无下载路径不变。** `--no-download` 不执行目录预检，继续保留原 flags 值，也不因此创建输出目录。
+- **局部不变量必须保留。** 这段代码依赖“fresh ledger、一次目录登记、还没有文件登记”。以后若函数调整为先登记多个目录或文件，需要一起修改该位置；不要把直接取第 0 项复制到任意 ledger 调用方。
+
+为什么这是较小的补丁：不改变 `preflightDeliveryDirectory` 的返回类型，也不影响其他调用方依赖其返回原 ledger 的行为。`imageDestPaths` 的 force、无覆盖分配、额外图片命名逻辑保持原样，只消费一个与预检一致的目录。
+
+### M2. E2 语音前缀：在已有命名校验后拒绝尾点
+
+在 `safeOutPrefix` 返回后、dry-run 分支与输出预检/POST 之前，加 `prefix.endsWith(".")` 校验并抛 `ExitCode.USAGE`。该值已经 trim，因此 `alpha.   ` 也会被拒绝。
+
+不改 `safeArtifactFileName`，也不改 `safeOutPrefix` 的全局规则，避免影响其他命令。正常前缀、包含内部点的 `alpha.beta`、默认随机前缀、force 的既有行为继续使用原实现。
+
+这是明确、受限的兼容性变化：speech generate 以前接受的尾点前缀现在返回用法错误；dry-run 同样报错，不假装这是一个可以执行的计划。它既不静默去掉点，也不回退到 artifact，从而避免引入新的名称别名。校验位置早于本命令的生成 POST；本地引用文件可能已被读取/编码，这是既有流程，本补丁不为此重排输入处理或鉴权流程。
+
+### M3. E3 Omni 音频：仅识别被忽略的坏 JSON，复用现有失败状态
+
+保留 `parseModelStreamEvent` 及其其他调用方不动。只替换 Omni 循环中的 `if (!parsed) continue`：当音频模式遇到非空数据、共享解析器又未返回 payload 时，用局部 JSON.parse 判断是不是 JSON 语法错误；若是，调用现有 `rememberAudioFailure`，然后继续收集后续可解析文本。
+
+这样不需要给共享解析器增加模式或重构结果类型。正常 JSON 帧仍只解析一次；仅原先被忽略的 undefined 分支做第二次语法检查。语法正确但原本不作为对象 payload 处理的 JSON 值，不在本次补丁中改成新错误，避免把语法缺陷修复扩成 schema 政策变更。
+
+现有后续控制流已经满足其余要求：
+
+1. `rememberAudioFailure` 只记录首个失败，不被后续 stop/DONE 清除。
+2. 发布条件已有 `!audioFailure`，因此旧文件和不存在的目标都不会被这份不完整音频替换/创建。
+3. 文本结果先输出，随后抛 audioFailure，所以既保留文本，又以非零状态结束，且不返回 audio_saved。
+4. `--text-only` 完全跳过新增判断，沿用宽松解析行为。
+5. SSE 注释心跳由底层解析器忽略；合法 usage JSON 帧继续接受；显式 `event: error` 与非法 Base64 走原错误分支。
+
+不增加未知心跳白名单。若真实服务另有合法的非 JSON data 事件，需要先提供协议/样本再明确处理；不能因为某段数据无法解析就把它当心跳跳过。此补丁的验证覆盖标准 SSE 注释心跳，未证明支持任意自定义非 JSON data 协议。
+
+### M4. 可直接应用的生产代码 diff
+
+以下 diff 从临时验证过的源码改动导出，只有上述三个文件。建议先以 `git apply --check` 检查目标版本，再应用；若 head 已变化，应逐处核对上下文，不强行套用。
+
+```diff
+diff --git a/packages/commands/src/commands/image/deliver-shared.ts b/packages/commands/src/commands/image/deliver-shared.ts
+index 917a13f1..61dd2a8f 100644
+--- a/packages/commands/src/commands/image/deliver-shared.ts
++++ b/packages/commands/src/commands/image/deliver-shared.ts
+@@ -112,6 +112,7 @@ export function prepareImageDelivery(options: {
+     localize,
+   });
+   const ledger = createDestinationLedger();
++  let deliveryOutDir = flags.outDir;
+   if (!flags.noDownload) {
+     preflightDeliveryDirectory(settings, {
+       outDir: flags.outDir,
+@@ -119,11 +120,16 @@ export function prepareImageDelivery(options: {
+       localize,
+       ledger,
+     });
++    // This fresh ledger has exactly one directory entry and no file entries yet.
++    // Reuse the walked path, preserving the captured ancestor identity.
++    const checkedDirectory = ledger.directories[0]!;
++    deliveryOutDir = join(checkedDirectory.ancestor.lexical, ...checkedDirectory.ancestor.missing);
++    checkedDirectory.directory = deliveryOutDir;
+   }
+   const plan: ImageDeliveryPlan = {
+     prefix,
+     explicitPrefix: (flags.outPrefix?.trim().length ?? 0) > 0,
+-    outDir: flags.outDir,
++    outDir: deliveryOutDir,
+     force: flags.force === true,
+     noDownload: flags.noDownload === true,
+     slotCount: options.knownItemCount,
+diff --git a/packages/commands/src/commands/omni/chat.ts b/packages/commands/src/commands/omni/chat.ts
+index ed900846..c4cc7062 100644
+--- a/packages/commands/src/commands/omni/chat.ts
++++ b/packages/commands/src/commands/omni/chat.ts
+@@ -662,7 +662,26 @@ export default defineCommand({
+             break;
+           }
+           const parsed = parseModelStreamEvent(event) as unknown as StreamChunk | undefined;
+-          if (!parsed) continue;
++          if (!parsed) {
++            // Keep the shared text-stream parser permissive. Only a malformed,
++            // non-empty JSON data frame invalidates this audio result.
++            if (!textOnly && event.data.trim().length > 0) {
++              try {
++                JSON.parse(event.data);
++              } catch {
++                rememberAudioFailure(
++                  new BailianError(
++                    ctx.localize({
++                      "en-US": "The audio stream contained malformed JSON data.",
++                      "zh-CN": "音频流包含无法解析的 JSON 数据。",
++                    }),
++                    ExitCode.GENERAL,
++                  ),
++                );
++              }
++            }
++            continue;
++          }
+
+           for (const choice of parsed.choices ?? []) {
+             const delta = choice.delta;
+diff --git a/packages/commands/src/commands/speech/generate.ts b/packages/commands/src/commands/speech/generate.ts
+index 4ba767d6..f2553a43 100644
+--- a/packages/commands/src/commands/speech/generate.ts
++++ b/packages/commands/src/commands/speech/generate.ts
+@@ -518,6 +518,15 @@ export default defineCommand({
+       fallback: () => `audio-gen-${randomBytes(6).toString("hex")}`,
+       localize: ctx.localize,
+     });
++    if (prefix.endsWith(".")) {
++      throw new BailianError(
++        ctx.localize({
++          "en-US": "--out-prefix must not end with a dot.",
++          "zh-CN": "--out-prefix 不能以点结尾。",
++        }),
++        ExitCode.USAGE,
++      );
++    }
+
+     if (dryRun) {
+       const dryInput =
+```
+
+### M5. 最小回归代码及兼容性覆盖
+
+下面的测试块追加到现有 `packages/commands/tests/e2e/delivery-review.e2e.test.ts`，复用该文件的 `directory`、`handler`、`run`、`json`、`bytes`、清理钩子及隔离环境；另在现有 node:fs import 中增加 `symlinkSync`。不要作为缺少 fixture 的独立文件直接运行。
+
+测试使用本地 HTTP fixture 和固定字节，不生成真实音频或图片，也不请求外部模型。它们不只检查“命令没报错”，还逐字节检查不应被覆盖的文件、失败状态和请求次数。
+
+```ts
+describe("minimal save-risk fixes", () => {
+  test.each([
+    { force: true, relative: false },
+    { force: false, relative: false },
+    { force: true, relative: true },
+    { force: false, relative: true },
+  ])(
+    "image symlink plus dotdot follows preflight (force=$force relative=$relative)",
+    async ({ force, relative }) => {
+      mkdirSync(join(directory, "other", "deep"), { recursive: true });
+      mkdirSync(join(directory, "other", "out"));
+      mkdirSync(join(directory, "out"));
+      symlinkSync(join(directory, "other", "deep"), join(directory, "link"));
+      const intended = join(directory, "other", "out", "fixed.png");
+      const unintended = join(directory, "out", "fixed.png");
+      if (force) writeFileSync(intended, "intended-old");
+      writeFileSync(unintended, "unintended-old");
+      handler = (request, response) => {
+        if (request.url?.startsWith("/files/")) return bytes(response, "replacement");
+        json(response, {
+          output: { choices: [{ message: { content: [{ image: `${origin}/files/image.png` }] } }] },
+        });
+      };
+      const result = await run([
+        "image",
+        "generate",
+        "--model",
+        "qwen-image-3.0",
+        "--prompt",
+        "fixture",
+        "--out-dir",
+        relative ? "link/../out" : `${directory}/link/../out`,
+        "--out-prefix",
+        "fixed",
+        ...(force ? ["--force"] : []),
+      ]);
+      expect(result.exitCode, result.stderr).toBe(0);
+      expect(readFileSync(intended, "utf8")).toBe("replacement");
+      expect(readFileSync(unintended, "utf8")).toBe("unintended-old");
+    },
+  );
+
+  test("image plain symlink retarget still fails closed", async () => {
+    const original = join(directory, "original");
+    const other = join(directory, "other");
+    const alias = join(directory, "alias");
+    mkdirSync(original);
+    mkdirSync(other);
+    symlinkSync(original, alias);
+    writeFileSync(join(other, "fixed.png"), "other-old");
+    handler = (request, response) => {
+      if (request.url?.startsWith("/files/")) return bytes(response, "replacement");
+      rmSync(alias);
+      symlinkSync(other, alias);
+      json(response, {
+        output: { choices: [{ message: { content: [{ image: `${origin}/files/image.png` }] } }] },
+      });
+    };
+    const result = await run([
+      "image",
+      "generate",
+      "--model",
+      "qwen-image-3.0",
+      "--prompt",
+      "fixture",
+      "--out-dir",
+      alias,
+      "--out-prefix",
+      "fixed",
+    ]);
+    expect(result.exitCode).not.toBe(0);
+    expect(readFileSync(join(other, "fixed.png"), "utf8")).toBe("other-old");
+    expect(existsSync(join(original, "fixed.png"))).toBe(false);
+  });
+
+  test.each(["wav", "mp3", "pcm"])(
+    "speech rejects trailing-dot prefixes before POST (%s)",
+    async (format) => {
+      const fallback = join(directory, `artifact.${format}`);
+      writeFileSync(fallback, "previous-audio");
+      for (const prefix of ["alpha.", "beta.", "alpha.   "]) {
+        for (const extra of [[], ["--force"], ["--dry-run"]]) {
+          const result = await run([
+            "speech",
+            "generate",
+            "--text-prompt",
+            "fixture",
+            "--out-dir",
+            directory,
+            "--out-prefix",
+            prefix,
+            "--format",
+            format,
+            ...extra,
+          ]);
+          expect(result.exitCode, result.stderr).toBe(2);
+          expect(result.stderr).toMatch(/--out-prefix/);
+          expect(readFileSync(fallback, "utf8")).toBe("previous-audio");
+        }
+      }
+      expect(requests).toEqual([]);
+    },
+  );
+
+  test("speech keeps valid inner dots and explicit force naming", async () => {
+    const target = join(directory, "alpha.beta.wav");
+    writeFileSync(target, "old");
+    handler = (request, response) => {
+      if (request.url?.startsWith("/files/")) return bytes(response, "replacement");
+      json(response, { output: { audio: { url: `${origin}/files/audio.wav` } } });
+    };
+    const result = await run([
+      "speech",
+      "generate",
+      "--text-prompt",
+      "fixture",
+      "--out-dir",
+      directory,
+      "--out-prefix",
+      "alpha.beta",
+      "--force",
+    ]);
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(readFileSync(target, "utf8")).toBe("replacement");
+  });
+
+  test.each(["done", "stop"])("omni malformed JSON is sticky through %s", async (ending) => {
+    const target = join(directory, "old.wav");
+    writeFileSync(target, "previous-audio");
+    const before = readdirSync(directory).sort();
+    handler = (_request, response) => {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      const first = { choices: [{ delta: { content: "before", audio: { data: "AQID" } } }] };
+      const last = {
+        choices: [{ delta: { content: "after", audio: { data: "BAUG" } }, finish_reason: "stop" }],
+      };
+      response.end(
+        `data: ${JSON.stringify(first)}\n\ndata: {broken-json\n\n` +
+          `data: ${JSON.stringify(last)}\n\n` +
+          (ending === "done" ? "data: [DONE]\n\n" : ""),
+      );
+    };
+    const result = await run(["omni", "--message", "fixture", "--audio-out", target, "--force"]);
+    expect(result.exitCode, result.stderr).toBe(1);
+    const body = parseStdoutJson<{ content: string; audio_saved?: string }>(result.stdout);
+    expect(body.content).toBe("beforeafter");
+    expect(body.audio_saved).toBeUndefined();
+    expect(readFileSync(target, "utf8")).toBe("previous-audio");
+    expect(readdirSync(directory).sort()).toEqual(before);
+  });
+
+  test("omni text-only keeps its permissive parser", async () => {
+    handler = (_request, response) => {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end(
+        'data: {"choices":[{"delta":{"content":"before"}}]}\n\n' +
+          "data: {broken-json\n\n" +
+          'data: {"choices":[{"delta":{"content":"after"}}]}\n\n' +
+          "data: [DONE]\n\n",
+      );
+    };
+    const result = await run(["omni", "--message", "fixture", "--text-only"]);
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(parseStdoutJson<{ content: string }>(result.stdout).content).toBe("beforeafter");
+  });
+
+  test("omni comments and JSON usage frames remain valid", async () => {
+    const target = join(directory, "valid.wav");
+    handler = (_request, response) => {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end(
+        ": keepalive\n\n" +
+          'data: {"choices":[{"delta":{"content":"hello","audio":{"data":"AQID"}}}]}\n\n' +
+          'data: {"choices":[],"usage":{"total_tokens":1}}\n\n' +
+          "data: [DONE]\n\n",
+      );
+    };
+    const result = await run(["omni", "--message", "fixture", "--audio-out", target]);
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(readFileSync(target).subarray(44)).toEqual(Buffer.from([1, 2, 3]));
+  });
+});
+```
+
+### M6. 验证结果与执行顺序
+
+1. 先把上述回归断言加入原 head，确认对应坏行为能使测试失败；不要把上一轮“断言坏行为发生”的复现测试原样当作修复验收。
+2. 应用 M4 三个局部改动，运行新增测试与原交付套件，并同时回归 destination-ledger、download-publish。不要为了通过测试放宽身份变更检查或 force 保护。
+3. 运行格式、类型和 lint 检查。格式调整仅作用于改动文件，不进行仓库级顺带格式化。
+4. 若必须拆分，可按 E1、E2、E3 分别提交；各项依赖原有基础设施，没有新公共 API 或数据库迁移。
+
+```sh
+pnpm exec vp test \
+  packages/commands/tests/e2e/delivery-review.e2e.test.ts \
+  packages/commands/tests/destination-ledger.test.ts \
+  packages/runtime/tests/download-publish.test.ts \
+  --maxWorkers=1
+pnpm exec vp check
+git diff --check
+```
+
+本地验证记录（macOS，Node `22.22.3`，1 worker）：
+
+| 验证 | 结果 | 说明 |
+| --- | --- | --- |
+| 原 head 的既有 delivery-review 套件 | 90 passed，7.24s | 确认原基线没有已有失败 |
+| 补丁 + 最终新增回归 + ledger/publish 套件 | 189 passed，8.21s | 共 3 个测试文件，包含 13 个新增用例，无跳过 |
+| 原源码 + 相同 13 个新增回归 | 9 failed、4 passed，2.40s | 故障覆盖断言在原版确实失败；90 个既有用例因名称过滤未执行 |
+| `vp check` | 返回 0，0 error、34 warning | 对临时补丁及首版回归执行；后续仅增加两项相对路径参数用例，重新格式化并通过上述最终测试 |
+| 文档 diff 应用检查 | `git apply --check` 通过 | 从文档提取 M4，对还原后的原 head 检查，无实际应用 |
+| 文档与补丁空白检查 | 通过 | `git diff --check` |
+
+189 项与 90 项的文件范围不同，耗时不作性能前后对比。新增用例均使用既有进程内 runner，没有为参数矩阵增加 CLI 子进程；原套件中的必要子进程覆盖保持原样。临时生产源码和测试均已还原，第三方克隆工作区干净；本仓库只留下此 Markdown 文档改动，尚未提交或推送。
+
+范围限制：这里只修复已实测的三个入口，不宣称其他命令的类似路径处理已经全部排除风险；没有顺带修复目录 X_OK 或重构全局路径策略。符号链接测试在本机 macOS 运行，未验证 Windows 链接权限/路径差异，也未运行 Bun 或真实模型服务。正式合并仍应等待项目 CI。
