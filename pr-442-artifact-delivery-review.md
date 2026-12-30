@@ -898,3 +898,222 @@ git diff --check
 189 项与 90 项的文件范围不同，耗时不作性能前后对比。新增用例均使用既有进程内 runner，没有为参数矩阵增加 CLI 子进程；原套件中的必要子进程覆盖保持原样。临时生产源码和测试均已还原，第三方克隆工作区干净；本仓库只留下此 Markdown 文档改动，尚未提交或推送。
 
 范围限制：这里只修复已实测的三个入口，不宣称其他命令的类似路径处理已经全部排除风险；没有顺带修复目录 X_OK 或重构全局路径策略。符号链接测试在本机 macOS 运行，未验证 Windows 链接权限/路径差异，也未运行 Bun 或真实模型服务。正式合并仍应等待项目 CI。
+
+## 2026-12-30：d1e436805e 最新两项意见的优先级结论
+
+核对 head `d1e436805e` 的源码；本次先判断修改必要性，未执行完整 CLI/E2E 测试。
+
+1. **长前缀碰撞：P2 边界问题，建议修复，但不单独阻塞合并。** 直接调用当前命名函数，以 176 个 ASCII a 加 one/two 构成两个前缀，单图 `.png` 和语音 `.wav` 均得到相同文件名。force+显式前缀路径允许覆盖该文件，因此风险成立；不带 force 的自动重名逻辑通常避免覆盖。此前按数据丢失后果建议 P1 偏保守；结合超长显式前缀、截断重名、同一目录和 force 的组合条件，调整为 P2。普通短前缀不受影响，仍建议以小范围请求前校验降低误覆盖风险。它与上轮尾点问题同属不同输入映射到同一路径，本次只是发现了另一分支。最小修复优先考虑在显式前缀+force 且需要截断时，在请求前返回 USAGE，保留无 force 的自动命名；若产品必须支持长前缀，再设计稳定摘要，覆盖图片和语音两种函数。只改 delivery.ts:245 不足以覆盖语音的 safeArtifactFileName 路径。摘要可降低碰撞风险，不应宣称绝对不碰撞。
+2. **图片旧 saved 字段绝对化：真实兼容性变化，建议 P2，非阻塞。** 当前 plan.outDir 保存预检后的绝对目录，legacy saved 直接返回 rows[].destPath；原来显式相对 out-dir 可在该字段保留相对形式。绝对路径本身仍可打开同一文件，并非所有脚本都被破坏；真正受影响的是依赖相对形式进行字符串拼接、快照对比或序列化的消费者。若项目要求旧字段严格兼容，可分别保存展示目录和实际交付目录，只在 legacy saved 层恢复表达，不改变 publish/ledger 的安全路径。对 symlink+.. 场景，展示路径必须仍指向实际保存文件，不能盲目拼回旧词法路径。
+
+长前缀强制保存可用小范围校验顺手修复，无须单独因此阻塞整个 PR；路径回显按兼容性承诺决定是否同批补齐。已修复的三项没有理由回退，也不需要为这两点扩大原子发布或全局路径架构。以上是必要性评估，不是新的代码补丁。命名碰撞有函数实测证据，路径回显为调用链静态核对；未验证真实用户脚本。本次结论集中记录在原文档，不涉及第三方仓库代码修改。
+
+## 长前缀强制保存：最小修复方案（2026-12-30）
+
+适用基线：`d1e436805e`。本节只解决“两个不同的显式长前缀截断后，在 force 模式下互相覆盖”，不包含旧 saved 字段回显、目录权限或其他命名重构。以下代码为待实施方案，未作为生产补丁应用或跑完整回归。
+
+### 1. 选择：拒绝有损截断，不引入摘要命名
+
+只在同时满足以下条件时，生成请求前返回 USAGE：
+
+- 用户明确指定了非空 out-prefix；
+- 开启 force，且本次需要下载保存；
+- **完整前缀与实际后缀合计超过当前 180 字节的文件名上限**。
+
+无 force 继续使用现有截断和唯一名称分配；短前缀的覆盖行为不变；缺省生成的前缀不受新限制；图片 async 忽略保存参数的既有规则不变。不要将全局 safeOutPrefix 改为拒绝所有长输入，也不要修改 safeArtifactFileName / safePrefixedArtifactFileName 的已有输出。
+
+明确告诉用户缩短前缀或去掉 force，不能自动截短、去掉字符或悄悄加随机后缀。此方案不会引入新的文件名映射、摘要算法或兼容迁移，适合本 PR 的最小修复目标。
+
+### 2. 文件名预算必须按实际后缀计算
+
+| 场景 | 实际后缀示例 | 前缀最大 UTF-8 字节数 |
+| --- | --- | --- |
+| 单图 | .png | 176 |
+| 两张至 999 张中的最长序号 | _002.png / _999.png | 172 |
+| 1000 张 | _1000.png | 171 |
+| 语音 WAV / MP3 / PCM | .wav / .mp3 / .pcm | 176 |
+
+用 Buffer.byteLength(value, "utf8")，不要用字符串 length；汉字和 emoji 会占多个字节。正好等于上限的名字应允许，不要误用 >=。图片不能固定使用 176，因为批次序号也占预算。
+
+### 3. shared/delivery.ts：增加一个纯校验 helper
+
+复用同文件已有的 SAFE_ARTIFACT_NAME_MAX、BailianError、ExitCode、Localize，不导出上限常量，不改现有命名函数。
+
+```ts
+export function assertForcedPrefixFits(
+  prefix: string,
+  suffix: string,
+  options: {
+    force?: boolean;
+    explicitPrefix: boolean;
+    noDownload?: boolean;
+    localize: Localize;
+  },
+): void {
+  if (!options.force || !options.explicitPrefix || options.noDownload) return;
+  if (Buffer.byteLength(prefix + suffix, "utf8") <= SAFE_ARTIFACT_NAME_MAX) return;
+
+  const prefixLimit = Math.max(
+    0,
+    SAFE_ARTIFACT_NAME_MAX - Buffer.byteLength(suffix, "utf8"),
+  );
+  throw new BailianError(
+    options.localize({
+      "en-US":
+        `--out-prefix is too long for --force (maximum ${prefixLimit} UTF-8 bytes ` +
+        `with suffix ${suffix}). Shorten the prefix or omit --force to use a unique filename.`,
+      "zh-CN":
+        `--force 模式下 --out-prefix 过长（后缀 ${suffix} 下最多 ${prefixLimit} 个 UTF-8 字节）。` +
+        "请缩短前缀，或去掉 --force 以使用不覆盖已有文件的自动命名。",
+    }),
+    ExitCode.USAGE,
+  );
+}
+```
+
+传入 safeOutPrefix 校验后的完整 prefix，必须发生在任何截断之前；传入截断后的 fileName 再检查长度永远不会失败。helper 的 noDownload 分支仅用于隔离职责，原有 force/no-download 参数互斥校验不能因此删除。
+
+### 4. 图片：在纯校验入口和正式预检入口复用同一规则
+
+文件：`image/deliver-shared.ts`。导入 assertForcedPrefixFits。
+
+先把原 imageFileName 使用的后缀提取为一个小函数，避免“校验按一种序号宽度、实际保存按另一种宽度”：
+
+```ts
+function imageFileSuffix(index: number, count: number): string {
+  return count > 1 ? `_${String(index + 1).padStart(3, "0")}.png` : ".png";
+}
+
+function imageFileName(prefix: string, index: number, count: number): string {
+  return safePrefixedArtifactFileName(prefix, imageFileSuffix(index, count));
+}
+
+function assertImageForcedPrefixFits(
+  prefix: string,
+  flags: {
+    outPrefix?: string;
+    force?: boolean;
+    noDownload?: boolean;
+  },
+  knownItemCount: number,
+  localize: Localize,
+): void {
+  // Counts come from the command's already validated n/concurrency values.
+  const count = Math.max(1, knownItemCount);
+  assertForcedPrefixFits(prefix, imageFileSuffix(count - 1, count), {
+    force: flags.force,
+    explicitPrefix: (flags.outPrefix?.trim().length ?? 0) > 0,
+    noDownload: flags.noDownload,
+    localize,
+  });
+}
+```
+
+在 `prepareImageDelivery` 的 `safeOutPrefix(...)` 之后、`createDestinationLedger()` 之前加入：
+
+```ts
+assertImageForcedPrefixFits(prefix, flags, options.knownItemCount ?? 1, localize);
+```
+
+这会在目录预检、上传、生成之前拒绝不安全命名，不改变已修复的预检目录逻辑。当前生产调用方都提供 knownItemCount；不要在调用方遗漏计数后依赖默认 1 来验证多图输出。
+
+`validateImageDeliveryPrefix` 也需要相同检查，否则 dry-run 仍可能接受正式执行会失败的计划。给它的 options 增加 `knownItemCount?: number`，把末尾直接 return safeOutPrefix 改为：
+
+```ts
+const prefix = safeOutPrefix(options.flags.outPrefix, {
+  fallback: options.defaultPrefix,
+  localize: options.localize,
+});
+assertImageForcedPrefixFits(
+  prefix,
+  options.flags,
+  options.knownItemCount ?? 1,
+  options.localize,
+);
+return prefix;
+```
+
+**四处 dry-run 调用必须同步传入正式执行使用的计数：**
+
+| 入口 | knownItemCount |
+| --- | --- |
+| image generate，普通路由 | 与其 prepareImageDelivery 调用一致，即图片数乘并发数 |
+| image generate，MCP 路由 | `(flags.n ?? 1) * concurrent` |
+| image edit，普通路由 | `(flags.n ?? 1) * getConcurrency(flags)` |
+| image edit，MCP 路由 | `concurrent`，与该路由现有正式预检保持一致 |
+
+这里的“count”是现有预留文件槽数量，不是临时从返回结果重新猜测的数量。服务返回超出预留槽的额外图片，当前代码走额外唯一名称分配，且只有 reservedPath 才允许 force；保留该规则，不允许额外图片借 force 覆盖旧文件。
+
+若将来新增调用方无法预知数量，至少应在真正分配可覆盖路径前再做实际后缀预算检查，不能将未知数量永远当成 1。本次只覆盖当前已知计数的正式入口，不新增未知数量协议或改变已有 slot 规则。
+
+### 5. 语音：必须单独接入，不能只修图片命名函数
+
+文件：`speech/generate.ts`。从 shared/delivery.ts 导入 assertForcedPrefixFits。
+
+在已有的 `prefix.endsWith(".")` 拒绝分支之后、`if (dryRun)` 之前加入以下代码。此时 format 已经由原参数逻辑确定为 wav/mp3/pcm，prefix 仍未截断。
+
+```ts
+assertForcedPrefixFits(prefix, `.${format}`, {
+  force: flags.force,
+  explicitPrefix: (flags.outPrefix?.trim().length ?? 0) > 0,
+  noDownload: flags.noDownload,
+  localize: ctx.localize,
+});
+```
+
+后面的 `safeArtifactFileName(`${prefix}.${format}`)`、预检 ledger、POST、publish 均不修改。已有尾点拒绝继续生效；内部点如 alpha.beta 仍合法。不要把本次改动扩大为“所有含点的前缀都禁止”。
+
+### 6. 回归测试：证明旧文件不变，而且没有付费请求
+
+在 `delivery.test.ts` 为 helper 增加边界单测，在 `delivery-review.e2e.test.ts` 复用本地 HTTP fixture 和隔离 runner 验证实际入口。此前测试基建可直接复用，不引入真实服务调用。
+
+helper 单测示例（增加相应 import；localize 使用该文件已有变量）：
+
+```ts
+test("force refuses a lossy explicit prefix but accepts the byte boundary", () => {
+  const options = { force: true, explicitPrefix: true, localize };
+  expect(() => assertForcedPrefixFits("a".repeat(176), ".png", options)).not.toThrow();
+  expect(() => assertForcedPrefixFits("a".repeat(177), ".png", options)).toThrow(
+    expect.objectContaining({ exitCode: ExitCode.USAGE }),
+  );
+  expect(() => assertForcedPrefixFits("a".repeat(172), "_002.png", options)).not.toThrow();
+  expect(() => assertForcedPrefixFits("a".repeat(173), "_002.png", options)).toThrow();
+  expect(() => assertForcedPrefixFits("a".repeat(171), "_1000.png", options)).not.toThrow();
+  expect(() => assertForcedPrefixFits("a".repeat(172), "_1000.png", options)).toThrow();
+
+  expect(() => assertForcedPrefixFits("图".repeat(58) + "ab", ".wav", options)).not.toThrow();
+  expect(() => assertForcedPrefixFits("图".repeat(59), ".wav", options)).toThrow();
+  expect(() => assertForcedPrefixFits("😀".repeat(44), ".wav", options)).not.toThrow();
+  expect(() => assertForcedPrefixFits("😀".repeat(44) + "a", ".wav", options)).toThrow();
+
+  const longPrefix = "a".repeat(200);
+  expect(() => assertForcedPrefixFits(longPrefix, ".png", { ...options, force: false })).not.toThrow();
+  expect(() => assertForcedPrefixFits(longPrefix, ".png", { ...options, explicitPrefix: false })).not.toThrow();
+  expect(() => assertForcedPrefixFits(longPrefix, ".png", { ...options, noDownload: true })).not.toThrow();
+});
+```
+
+必需的 CLI 覆盖：
+
+| 场景 | 必须断言 |
+| --- | --- |
+| 单图：176 个 a 加 one/two，分别 force | 两次 USAGE；POST=0；预先放在截断目标名的旧文件内容不变 |
+| 语音：同样两个前缀，分别 wav/mp3/pcm + force | 三种格式均拒绝；不能只有图片修好；POST=0 |
+| 图片多槽边界 | 172 字节 + _001.png 允许；173 字节拒绝，旧预留目标不被覆盖 |
+| 中文/emoji 前缀 | 按 UTF-8 字节断言，不按 JS 字符串长度 |
+| 同一个长前缀，无 force，连续执行两次 | 均可保存，路径不同，先前文件字节不变 |
+| 合法短前缀 + force | 仍允许替换预检时存在的同名文件；目标身份变更后仍拒绝 |
+| 正常内部点与已禁止尾点 | alpha.beta 保持正常，alpha. 继续请求前拒绝 |
+| 普通/MCP 的 generate/edit dry-run | 计数与正式执行一致，超限返回 USAGE，零请求、零目录创建 |
+| 图片 async 路径 | 既有忽略保存参数语义不变，不把保存预算校验放进异步提交路径 |
+| 超额图片返回 | 额外项仍无覆盖分配，不能因为 force 成为可覆盖项 |
+
+已有长前缀+force 的成功测试需要调整，而不是直接删除：本方案刻意将这类请求改成 USAGE。可将原成功案例的 prefix 缩短到合法字节边界，继续检验批内序号不碰撞；另外增加超限拒绝与零请求断言。无 force 的长名称截断测试继续保留。
+
+### 7. 实施范围与验收
+
+生产代码预计涉及 `shared/delivery.ts`、`image/deliver-shared.ts`、`speech/generate.ts`，以及 generate/edit 文件中 dry-run 调用的计数参数。增加一个校验函数和一个图片后缀小函数，不修改任何已有目标文件名的算法、摘要或发布语义。
+
+建议先跑 helper 单测，再跑 image/speech 及交付契约套件；最后执行 `vp check` 和 `git diff --check`。回归成功的标准是“有损强制命名请求提前失败、未发生成请求、旧文件不变”，不能只是看到错误提示。不要改成先请求后报错，也不要把保护器静默降级为非 force 保存。
+
+本节仅为文档方案，未应用这些新代码或执行所列回归。上一节 189 项通过属于此前三个保存问题的补丁验证，不适用于本节长前缀方案。若后续要求支持长前缀+force，应另行设计包含稳定摘要的命名规则；不要在这次最小修复中同时落地两套策略。
